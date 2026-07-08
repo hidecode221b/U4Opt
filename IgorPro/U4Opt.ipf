@@ -6,7 +6,7 @@ Menu "Macros"
 	"Undulator"
 End
 
-// Hideki NAKAJIMA (c) 2024.01.18, rev. 2026.04.30
+// Hideki NAKAJIMA (c) 2024.01.18, rev. 2026.07.11
 // load delimited text "XAS_edges.txt" for Flux/en plot
 
 Function Undulator() : Panel
@@ -40,8 +40,8 @@ Function Undulator() : Panel
 		Variable/G fld_0 = 1, fld_1 = 8, fld_pnt = 100, iplot=0
 		Variable/G sigma_xr = 97.44, sigma_yr = 3.9, sigma_xd = 9.754, sigma_yd = 2.437, pe_wigg = 50, max_power = 25
 		Variable/G emi_x = 9.6E-10, emi_y = 9.6E-12, beta_x = 9.99, beta_y = 1.6, esp = 0.00077 // emi9.5E-10/7.6E-12, beta9.95/1.6, esp0.00077
-		Variable/G coupling = emi_y/emi_x // 0.01
-		String/G lu_str= "Period "+num2str(lu_t), K_str = "max K "+num2str(K_t)
+		Variable/G overlay, coupling = emi_y/emi_x // 0.01
+		String/G lu_str= "Period "+num2str(lu_t), K_str = "max K "+num2str(K_t), ring = "", post = ""
 	else
 		SetDataFolder root:un
 		//String/G File_Name, Full
@@ -50,8 +50,8 @@ Function Undulator() : Panel
 		Variable/G lu_0, lu_1, lu_t, lu_pnt, K_0, K_1, K_t, K_pnt, gap_0, gap_1, gap_pnt, gap_lu_0, gap_lu_1, K_max
 		Variable/G winsize, winpos, loadpos, w_width, w_height
 		Variable/G sigma_xr, sigma_yr, sigma_xd, sigma_yd, pe_wigg, max_power
-		Variable/G emi_x, emi_y, beta_x, beta_y, esp, coupling
-		String/G lu_str, K_str
+		Variable/G emi_x, emi_y, beta_x, beta_y, esp, coupling, overlay
+		String/G lu_str, K_str, ring, post
 	endif
 	
 	NewPanel /W=(loadpos,10,loadpos+370,550)/N=panelun as "Undulator"
@@ -59,7 +59,7 @@ Function Undulator() : Panel
 	TitleBox tit_un_opt,title="Machine parameters",pos={10,10},size={100, 40},fsize=14,frame=0
 	SetVariable setE_e pos={10,40},size={150,30},title="Beam energy (GeV):",limits={0.1,10,0},value=E_e, proc = set_E_e
 	SetVariable setI_e pos={10,60},size={150,30},title="Beam current (A):",limits={0.0001,10,0},value=I_e, proc = set_I_e
-	SetVariable setu_length pos={10,80},size={150,30},title="Total length (mm):",limits={10,10000,0},value=u_length, proc = set_u_length
+	SetVariable setu_length pos={10,80},size={150,30},title="Total length (mm):",limits={10,100000,0},value=u_length, proc = set_u_length
 	SetVariable setn_har pos={10,100},size={150,30},title="Harmonics (odd):",limits={1,1001,2},value=n_har, proc = set_n_har
 	TitleBox tit_lambda_u_range,title="Undulator period (mm)",pos={10,130},size={100, 20},frame=0
 	TitleBox tit_lambda_u_0,title="Initial:",pos={10,145},size={50, 20},frame=0
@@ -92,6 +92,12 @@ Function Undulator() : Panel
 	
 	SetVariable setEsp pos={10,355},size={150,30},title="Energy spread:",limits={0.0000001,1,0},value=esp, proc = set_esp
 	SetVariable setCou pos={10,375},size={150,30},title="Coupling:",limits={0.0000001,1,0},value=coupling, proc = set_cou
+	
+	TitleBox tit_config,title="Config",pos={10,400},size={50, 20},frame=0
+	PopupMenu setPreset pos={10,420},size={150,30},title="Preset:",value=" ;SPS-II;SP8;SPS-I",proc=set_preset
+	PopupMenu setIDs pos={10,440},size={150,30},title="Preset:",value=" ;PPM32;PPM60;PPM62;HYB19;HYB20;HYB52;MMM10;MMM8;MMM6;MMM4",proc=set_IDset
+	SetVariable setPost pos={10,465},size={150,30},title="Post:",value=post, proc = set_post
+	CheckBox setOverlay pos={10,485},title="Plot overlay",side=1,value=overlay,proc = set_overlay
 
 	TitleBox tit_mag_est,title="Magnetic field simulation",pos={200,10},size={100, 20},fsize=14,frame=0
 	PopupMenu setType pos={200,40},size={150,30},title="Magnet type:",value="PPM(a,b,c);HYB(a,b,c);HFe(a,b,c);HCo(a,b,c);CPM(a,b,c);CPH(a,b,c);SCM(a,b,c);SCK(Kim);Define(a,b,c);PPM(Br,M,h)",proc=set_Type_mag
@@ -132,7 +138,7 @@ Function Undulator() : Panel
 	//TitleBox tit_K,title="max K:",variable=K_str,pos={200,350},size={50, 20},frame=0
 	SetVariable setluscale pos={200,335},size={90,30},title="Period:",limits={1,100,0.1},value=lu_t, proc = set_lu_scale
 	Slider/Z luscale, pos={290,335},size={70,10},vert=0,ticks=0,side=1,value=lu_t,variable=lu_t,limits={1,100,0.1}, proc=luscaleproc,fColor=(0,1000,0)
-	SetVariable setKscale pos={200,355},size={90,30},title="max K:",limits={0.1,5,0.1},value=K_t, proc = set_K_scale
+	SetVariable setKscale pos={200,355},size={90,30},title="max K:",limits={0.1,100,0.1},value=K_t, proc = set_K_scale
 	Slider/Z Kscale, pos={290,355},size={70,10},vert=0,ticks=0,side=1,value=K_t,variable=K_t,limits={0.1,5,0.1}, proc=Kscaleproc,fColor=(0,1000,0)
 	SetVariable setpherr pos={200,375},size={150,30},title="Phase error (deg):",limits={0,10,1},value=ph_err, proc = set_ph_err
 	
@@ -405,7 +411,6 @@ Function Gap_lu_plot() // Gap vs lambda_u for gap/lu, field, K in contour plot
 	NVAR lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, gap_0 = root:un:gap_0, gap_1 = root:un:gap_1
 	//String topGraphName = WinName(0, 1), list = ContourNameList(topGraphName, ";"), wn = StringFromList(0, list, ";")
 	String wn, strAno
-	Variable win_restore = 0, win_restore_top, win_restore_bottom, win_restore_right, win_restore_left
 	
 	Controlinfo/W=panelun setPlotGap
 	print V_Value
@@ -422,24 +427,10 @@ Function Gap_lu_plot() // Gap vs lambda_u for gap/lu, field, K in contour plot
 	
 	DoWindow $"Un_plot_c_" + wn
 	if (V_flag == 1)
-		win_restore = 1
-		GetWindow/Z $"Un_plot_c_" + wn wsize
-		win_restore_top = V_top
-		win_restore_bottom = V_bottom
-		win_restore_right = V_right
-		win_restore_left = V_left
-		
 		DoWindow/K $"Un_plot_c_" + wn
-	else
-		win_restore = 0
 	endif
 	
-	if (win_restore == 1)
-		Display/N=$"Un_plot_c_" + wn/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom)
-	else
-		Display/N=$"Un_plot_c_" + wn/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
-	endif
-	
+	Display/N=$"Un_plot_c_" + wn/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
 	AppendMatrixContour/W=$"Un_plot_c_" + wn $wn
 	SetAxis/W=$"Un_plot_c_" + wn left gap_0, gap_1
 	SetAxis/W=$"Un_plot_c_" + wn bottom lu_0, lu_1
@@ -617,6 +608,7 @@ Function calc_1d(lu, K)
 	NVAR lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_pnt = root:un:lu_pnt, K_0 = root:un:K_0, K_1 = root:un:K_1, K_pnt = root:un:K_pnt
 	NVAR sigma_xd = root:un:sigma_xd, sigma_yd = root:un:sigma_yd, sigma_xr = root:un:sigma_xr, sigma_yr = root:un:sigma_yr
 	NVAR beta_x = root:un:beta_x, beta_y = root:un:beta_y, esp = root:un:esp
+	SVAR post = root:un:post
 	Variable i, j, n, n_pnt = (n_har+1)/2, Kp, d_K = (K - K0)/(K_pnt-1), hc = 1.2398*10^-6, gg=E_e/0.000511, en_0, en_1, Np, mode
 	Variable eta_x, eta_y, emi_x, emi_y
 	String w = "I_1d", harstr, fl, af, fk, en, qk, gk, bt, br
@@ -639,27 +631,27 @@ Function calc_1d(lu, K)
 	Do
 		n = i*2+1
 		harstr = num2str(n)
-		en = w + "_en_n" + harstr
-		fk = w + "_fk_n" + harstr
-		fl = w + "_fl_n" + harstr
-		af = w + "_af_n" + harstr
-		qk = w + "_qk_n" + harstr
-		bt = w + "_bt_n" + harstr
-		br = w + "_br_n" + harstr
+		en = w + "_en_n" + harstr + post
+		fk = w + "_fk_n" + harstr + post
+		fl = w + "_fl_n" + harstr + post
+		af = w + "_af_n" + harstr + post
+		qk = w + "_qk_n" + harstr + post
+		bt = w + "_bt_n" + harstr + post
+		br = w + "_br_n" + harstr + post
 		
 		Make/D/N=(K_pnt)/O $fl, $af, $fk, $en, $"sd", $qk, $bt, $br
 		Wave w_en = $en, w_fk = $fk, w_af = $af, w_fl = $fl, w_sd = $"sd", w_qk = $qk, w_bt = $bt, w_br = $br
 		
-		la = w + "_la_n" + harstr
-		sr = w + "_sr_n" + harstr
-		sd = w + "_sd_n" + harstr
-		cx = w + "_cx_n" + harstr
-		cy = w + "_cy_n" + harstr
-		cf = w + "_cf_n" + harstr
-		eaf = w + "_eaf_n" + harstr
-		ebr = w + "_ebr_n" + harstr
-		emr = w + "_emr_n" + harstr
-		efl = w + "_efl_n" + harstr
+		la = w + "_la_n" + harstr + post
+		sr = w + "_sr_n" + harstr + post
+		sd = w + "_sd_n" + harstr + post
+		cx = w + "_cx_n" + harstr + post
+		cy = w + "_cy_n" + harstr + post
+		cf = w + "_cf_n" + harstr + post
+		eaf = w + "_eaf_n" + harstr + post
+		ebr = w + "_ebr_n" + harstr + post
+		emr = w + "_emr_n" + harstr + post
+		efl = w + "_efl_n" + harstr + post
 		
 		Make/D/N=(K_pnt)/O $la, $sr, $sd, $cx, $cy, $cf, $eaf, $ebr, $emr, $efl
 		Wave w_la = $la, w_sr = $sr, w_sd = $sd, w_cx = $cx, w_cy = $cy, w_cf = $cf, w_eaf = $eaf, w_ebr = $ebr, w_emr = $emr, w_efl = $efl
@@ -725,7 +717,7 @@ Function calc_1d(lu, K)
 	
 	SetScale/I	x K0,K,"K", w_gk
 
-	Variable pe_pnt = 1000, pe, pe_0 = 0.1, pe_1 = 100, d_pe = (pe_1 - pe_0)/(pe_pnt+1), B = K/(0.0934*lu) 	// Magnetic field (T)
+	Variable pe_pnt = 1000, pe, pe_0 = 0.01, pe_1 = 100, d_pe = (pe_1 - pe_0)/(pe_pnt+1), B = K/(0.0934*lu) 	// Magnetic field (T)
 	String ab, am, fb, fm, ub, um, bb, bm, brb, brm
 	// BM specified by the B0 (field) or curverture (rho)
 	// Variable B0 = 0.54, crt_bm = 3*hc*gg^3/4*pi*rho
@@ -820,10 +812,11 @@ end
 
 Function calc_1d_plot()
 	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height, E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length
-	NVAR n_har = root:un:n_har, K_0 = root:un:K_0, K_1 = root:un:K_1, K_t = root:un:K_t, K_pnt = root:un:K_pnt, lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_t = root:un:lu_t
+	NVAR n_har = root:un:n_har, K_0 = root:un:K_0, K_1 = root:un:K_1, K_t = root:un:K_t, K_pnt = root:un:K_pnt, lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_t = root:un:lu_t, overlay = root:un:overlay
+	SVAR post = root:un:post
 	Variable i, j, n, n_pnt = (n_har+1)/2, Kp, d_K = (K_1 - K_0)/(K_pnt-1), lu = lu_1, en_0, en_1, mode, bm_plot
 	String w = "I_1d", harstr, fl, af, fk, en, qk, gk, sr, sd, cx, cy, cf, br, eb, ef
-	Variable win_restore = 0, win_restore_top, win_restore_bottom, win_restore_right, win_restore_left
+	
 	String I_1d_plot
 	Controlinfo/W=panelun setPlotOther
 	//print V_Value
@@ -863,17 +856,9 @@ Function calc_1d_plot()
 	bm_plot = V_Value
 	
 	DoWindow $I_1d_plot
-	if (V_flag == 1)
-		win_restore = 1
-		GetWindow/Z $I_1d_plot wsize
-		win_restore_top = V_top
-		win_restore_bottom = V_bottom
-		win_restore_right = V_right
-		win_restore_left = V_left
-		
+	variable pltExist = V_flag
+	if (pltExist == 1 && overlay == 0)
 		DoWindow/K $I_1d_plot
-	else
-		win_restore = 0
 	endif
 	
 	Controlinfo/W=panelun setMode
@@ -884,11 +869,7 @@ Function calc_1d_plot()
 	
 	gk = w + "_gk"
 	if (stringmatch(I_1d_plot,"GKn")==1)
-		if (win_restore == 1)
-			Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $gk
-		else
-			Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $gk
-		endif
+		Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $gk
 		Label/W=$I_1d_plot left "G"
 		SetAxis/W=$I_1d_plot left 0,1
 	endif
@@ -897,100 +878,80 @@ Function calc_1d_plot()
 	Do
 		n = i*2+1
 		harstr = num2str(n)
-		en = w + "_en_n" + harstr
-		fk = w + "_fk_n" + harstr
-		qk = w + "_qk_n" + harstr
-		fl = w + "_fl_n" + harstr
-		af = w + "_af_n" + harstr
-		br = w + "_br_n" + harstr
-		sr = w + "_sr_n" + harstr
-		sd = w + "_sd_n" + harstr
-		cx = w + "_cx_n" + harstr
-		cy = w + "_cy_n" + harstr
-		cf = w + "_cf_n" + harstr
-		eb = w + "_ebr_n" + harstr	// effective brilliance
-		ef = w + "_efl_n" + harstr	// effective flux
+		en = w + "_en_n" + harstr + post
+		fk = w + "_fk_n" + harstr + post
+		qk = w + "_qk_n" + harstr + post
+		fl = w + "_fl_n" + harstr + post
+		af = w + "_af_n" + harstr + post
+		br = w + "_br_n" + harstr + post
+		sr = w + "_sr_n" + harstr + post
+		sd = w + "_sd_n" + harstr + post
+		cx = w + "_cx_n" + harstr + post
+		cy = w + "_cy_n" + harstr + post
+		cf = w + "_cf_n" + harstr + post
+		eb = w + "_ebr_n" + harstr + post	// effective brilliance
+		ef = w + "_efl_n" + harstr + post	// effective flux
 		Wave w_en = $en
 		
 		if (i==0)
-			if (stringmatch(I_1d_plot,"FKneV")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $fk vs $en
-				else
+			if (overlay == 1 && pltExist == 1)
+				if (stringmatch(I_1d_plot,"FKneV")==1)
+					AppendToGraph/W=$I_1d_plot $fk vs $en
+				elseif (stringmatch(I_1d_plot,"FKn")==1)
+					AppendToGraph/W=$I_1d_plot $fk
+				elseif (stringmatch(I_1d_plot,"QKn")==1)
+					AppendToGraph/W=$I_1d_plot $qk
+				elseif  (stringmatch(I_1d_plot,"GKn")==1)
+					// skip
+				elseif  (stringmatch(I_1d_plot,"Flux")==1)
+					AppendToGraph/W=$I_1d_plot $fl vs $en
+				elseif  (stringmatch(I_1d_plot,"AFD")==1)
+					AppendToGraph/W=$I_1d_plot $af vs $en
+				elseif  (stringmatch(I_1d_plot,"Bri")==1)
+					AppendToGraph/W=$I_1d_plot $br vs $en
+				elseif  (stringmatch(I_1d_plot,"Beam_size")==1)
+					AppendToGraph/W=$I_1d_plot $sr vs $en
+				elseif  (stringmatch(I_1d_plot,"Beam_div")==1)
+					AppendToGraph/W=$I_1d_plot $sd vs $en
+				elseif  (stringmatch(I_1d_plot,"CF_x")==1)
+					AppendToGraph/W=$I_1d_plot $cx vs $en
+				elseif  (stringmatch(I_1d_plot,"CF_y")==1)
+					AppendToGraph/W=$I_1d_plot $cy vs $en
+				elseif  (stringmatch(I_1d_plot,"CF")==1)
+					AppendToGraph/W=$I_1d_plot $cf vs $en
+				elseif  (stringmatch(I_1d_plot,"eb")==1)
+					AppendToGraph/W=$I_1d_plot $eb vs $en
+				elseif  (stringmatch(I_1d_plot,"ef")==1)
+					AppendToGraph/W=$I_1d_plot $ef vs $en
+				endif
+			else
+				if (stringmatch(I_1d_plot,"FKneV")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $fk vs $en
-				endif
-			elseif (stringmatch(I_1d_plot,"FKn")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $fk
-				else
+				elseif (stringmatch(I_1d_plot,"FKn")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $fk
-				endif
-			elseif (stringmatch(I_1d_plot,"QKn")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $qk
-				else
+				elseif (stringmatch(I_1d_plot,"QKn")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $qk
-				endif
-			elseif  (stringmatch(I_1d_plot,"GKn")==1)
-				// skip
-			elseif  (stringmatch(I_1d_plot,"Flux")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $fl vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"GKn")==1)
+					// skip
+				elseif  (stringmatch(I_1d_plot,"Flux")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $fl vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"AFD")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $af vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"AFD")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $af vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"Bri")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $br vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"Bri")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $br vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"Beam_size")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $sr vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"Beam_size")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $sr vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"Beam_div")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $sd vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"Beam_div")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $sd vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"CF_x")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $cx vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"CF_x")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $cx vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"CF_y")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $cy vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"CF_y")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $cy vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"CF")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $cf vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"CF")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $cf vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"eb")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $eb vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"eb")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $eb vs $en
-				endif
-			elseif  (stringmatch(I_1d_plot,"ef")==1)
-				if (win_restore == 1)
-					Display/N=$I_1d_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom) $ef vs $en
-				else
+				elseif  (stringmatch(I_1d_plot,"ef")==1)
 					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $ef vs $en
 				endif
 			endif
@@ -1065,98 +1026,104 @@ Function calc_1d_plot()
 		i = i + 1
 	while(i < n_pnt)
 	
-	ModifyGraph/W=$I_1d_plot mirror=2
-	ModifyGraph/W=$I_1d_plot grid=1,tick(left)=3,tick(bottom)=2,minor=1,gridStyle=3,gridRGB=(48059,48059,48059)
-	if (stringmatch(I_1d_plot,"Flux")==1 || stringmatch(I_1d_plot,"AFD")==1 || stringmatch(I_1d_plot,"Bri")==1 || stringmatch(I_1d_plot,"eb")==1 || stringmatch(I_1d_plot,"ef")==1)
-		if (stringmatch(I_1d_plot,"Flux")==1)
-			Label/W=$I_1d_plot left "Flux (ph/s/0.1%bw)"
-			if (bm_plot == 1)
-				AppendToGraph/W=$I_1d_plot $"I_1d_fl_bm" vs $"I_1d_en"
-				AppendToGraph/W=$I_1d_plot $"I_1d_fl_mw" vs $"I_1d_en"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_fl_bm", 3, "BM (hor. mrad)"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_fl_mw", 10, "MPW (hor. mrad)"
+	if (overlay == 0)
+		ModifyGraph/W=$I_1d_plot mirror=2
+		ModifyGraph/W=$I_1d_plot grid=1,tick(left)=3,tick(bottom)=2,minor=1,gridStyle=3,gridRGB=(48059,48059,48059)
+		if (stringmatch(I_1d_plot,"Flux")==1 || stringmatch(I_1d_plot,"AFD")==1 || stringmatch(I_1d_plot,"Bri")==1 || stringmatch(I_1d_plot,"eb")==1 || stringmatch(I_1d_plot,"ef")==1)
+			if (stringmatch(I_1d_plot,"Flux")==1)
+				Label/W=$I_1d_plot left "Flux (ph/s/0.1%bw)"
+				if (bm_plot == 1)
+					AppendToGraph/W=$I_1d_plot $"I_1d_fl_bm" vs $"I_1d_en"
+					AppendToGraph/W=$I_1d_plot $"I_1d_fl_mw" vs $"I_1d_en"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_fl_bm", 3, "BM (hor. mrad)"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_fl_mw", 10, "MPW (hor. mrad)"
+				endif
+			elseif (stringmatch(I_1d_plot,"AFD")==1)
+				Label/W=$I_1d_plot left "Angular flux density (ph/s/mrad\S2\M/0.1%bw)"
+				if (bm_plot == 1)
+					AppendToGraph/W=$I_1d_plot $"I_1d_af_bm" vs $"I_1d_en"
+					AppendToGraph/W=$I_1d_plot $"I_1d_af_mw" vs $"I_1d_en"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_af_bm", 3, "BM (hor. mrad)"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_af_mw", 10, "MPW (hor. mrad)"
+				endif
+			elseif (stringmatch(I_1d_plot,"Bri")==1)
+				Label/W=$I_1d_plot left "Brilliance (ph/s/mm2/mrad\S2\M/0.1%bw)"
+				if (bm_plot == 1)
+					AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
+					AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
+				endif
+			elseif (stringmatch(I_1d_plot,"eb")==1)
+				Label/W=$I_1d_plot left "Effective brilliance (ph/s/mm\S2\M/mrad\S2\M/0.1%bw)"
+				if (bm_plot == 1)
+					AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
+					AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
+				endif
+			elseif (stringmatch(I_1d_plot,"ef")==1)
+				Label/W=$I_1d_plot left "Effective flux (ph/s/0.1%bw)"
+				if (bm_plot == 1)
+					AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
+					AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
+					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
+				endif
 			endif
-		elseif (stringmatch(I_1d_plot,"AFD")==1)
-			Label/W=$I_1d_plot left "Angular flux density (ph/s/mrad\S2\M/0.1%bw)"
-			if (bm_plot == 1)
-				AppendToGraph/W=$I_1d_plot $"I_1d_af_bm" vs $"I_1d_en"
-				AppendToGraph/W=$I_1d_plot $"I_1d_af_mw" vs $"I_1d_en"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_af_bm", 3, "BM (hor. mrad)"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_af_mw", 10, "MPW (hor. mrad)"
+			Label/W=$I_1d_plot bottom "Photon energy (keV)"
+			ModifyGraph/W=$I_1d_plot log=1
+			SetAxis/W=$I_1d_plot left 1e+11,*
+			//SetAxis/W=$I_1d_plot bottom *,100
+			//SetAxis/W=$I_1d_plot bottom en_0,en_1
+			
+			// add edge position K, L3, M5, and need XAS_edges.txt loaded as a delimited text
+			if (WaveExists($"Element")==1 && WaveExists($"K_x")==1 && WaveExists($"K_y")==1)
+				AppendToGraph/R/W=$I_1d_plot $"K_y" vs $"K_x"
+				ModifyGraph/W=$I_1d_plot mode(K_y)=3,rgb(K_y)=(34952,34952,34952),textMarker(K_y)={$"Element","default",0,0,5,0.00,0.00}
+				ModifyGraph/W=$I_1d_plot tick(right)=3,noLabel(right)=1
 			endif
-		elseif (stringmatch(I_1d_plot,"Bri")==1)
-			Label/W=$I_1d_plot left "Brilliance (ph/s/mm2/mrad\S2\M/0.1%bw)"
-			if (bm_plot == 1)
-				AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
-				AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
+			if (WaveExists($"Element")==1 && WaveExists($"L3_x")==1 && WaveExists($"L3_y")==1)
+				AppendToGraph/R/W=$I_1d_plot $"L3_y" vs $"L3_x"
+				ModifyGraph/W=$I_1d_plot mode(L3_y)=3,rgb(L3_y)=(34952,34952,34952),textMarker(L3_y)={$"Element","default",0,0,5,0.00,0.00}
 			endif
-		elseif (stringmatch(I_1d_plot,"eb")==1)
-			Label/W=$I_1d_plot left "Effective brilliance (ph/s/mm\S2\M/mrad\S2\M/0.1%bw)"
-			if (bm_plot == 1)
-				AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
-				AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
+			if (WaveExists($"Element")==1 && WaveExists($"M5_x")==1 && WaveExists($"M5_y")==1)
+				AppendToGraph/R/W=$I_1d_plot $"M5_y" vs $"M5_x"
+				ModifyGraph/W=$I_1d_plot mode(M5_y)=3,rgb(M5_y)=(34952,34952,34952),textMarker(M5_y)={$"Element","default",0,0,5,0.00,0.00}
 			endif
-		elseif (stringmatch(I_1d_plot,"ef")==1)
-			Label/W=$I_1d_plot left "Effective flux (ph/s/0.1%bw)"
-			if (bm_plot == 1)
-				AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
-				AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
-				Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
-			endif
+			
+		elseif (stringmatch(I_1d_plot,"FKneV")==1)
+			Label/W=$I_1d_plot left "F(K,n)"
+			Label/W=$I_1d_plot bottom "Photon energy (keV)"
+			SetAxis/W=$I_1d_plot bottom en_0,en_1
+		elseif (stringmatch(I_1d_plot,"FKn")==1 || stringmatch(I_1d_plot,"FKneV")==1)
+			Label/W=$I_1d_plot left "F(K,n)"
+		elseif (stringmatch(I_1d_plot,"QKn")==1)
+			Label/W=$I_1d_plot left "Q"
+		elseif (stringmatch(I_1d_plot,"Beam_size")==1)
+			Label/W=$I_1d_plot left "Beam size (um)"
+			Label/W=$I_1d_plot bottom "Photon energy (keV)"
+		elseif (stringmatch(I_1d_plot,"Beam_div")==1)
+			Label/W=$I_1d_plot left "Beam divergence (urad)"
+			Label/W=$I_1d_plot bottom "Photon energy (keV)"
+		elseif (stringmatch(I_1d_plot,"CF_x")==1)
+			Label/W=$I_1d_plot left "Horizontal coherent fraction"
+			Label/W=$I_1d_plot bottom "Photon energy (keV)"
+		elseif (stringmatch(I_1d_plot,"CF_y")==1)
+			Label/W=$I_1d_plot left "Vertical coherent fraction"
+			Label/W=$I_1d_plot bottom "Photon energy (keV)"
+		elseif (stringmatch(I_1d_plot,"CF")==1)
+			Label/W=$I_1d_plot left "Coherent fraction"
+			Label/W=$I_1d_plot bottom "Photon energy (keV)"
 		endif
-		Label/W=$I_1d_plot bottom "Photon energy (keV)"
-		ModifyGraph/W=$I_1d_plot log=1
-		SetAxis/W=$I_1d_plot left 1e+11,*
-		//SetAxis/W=$I_1d_plot bottom *,100
-		//SetAxis/W=$I_1d_plot bottom en_0,en_1
-		
-		// add edge position K, L3, M5, and need XAS_edges.txt loaded as a delimited text
-		if (WaveExists($"Element")==1 && WaveExists($"K_x")==1 && WaveExists($"K_y")==1)
-			AppendToGraph/R/W=$I_1d_plot $"K_y" vs $"K_x"
-			ModifyGraph/W=$I_1d_plot mode(K_y)=3,rgb(K_y)=(34952,34952,34952),textMarker(K_y)={$"Element","default",0,0,5,0.00,0.00}
-			ModifyGraph/W=$I_1d_plot tick(right)=3,noLabel(right)=1
-		endif
-		if (WaveExists($"Element")==1 && WaveExists($"L3_x")==1 && WaveExists($"L3_y")==1)
-			AppendToGraph/R/W=$I_1d_plot $"L3_y" vs $"L3_x"
-			ModifyGraph/W=$I_1d_plot mode(L3_y)=3,rgb(L3_y)=(34952,34952,34952),textMarker(L3_y)={$"Element","default",0,0,5,0.00,0.00}
-		endif
-		if (WaveExists($"Element")==1 && WaveExists($"M5_x")==1 && WaveExists($"M5_y")==1)
-			AppendToGraph/R/W=$I_1d_plot $"M5_y" vs $"M5_x"
-			ModifyGraph/W=$I_1d_plot mode(M5_y)=3,rgb(M5_y)=(34952,34952,34952),textMarker(M5_y)={$"Element","default",0,0,5,0.00,0.00}
-		endif
-		
-	elseif (stringmatch(I_1d_plot,"FKneV")==1)
-		Label/W=$I_1d_plot left "F(K,n)"
-		Label/W=$I_1d_plot bottom "Photon energy (keV)"
-		SetAxis/W=$I_1d_plot bottom en_0,en_1
-	elseif (stringmatch(I_1d_plot,"FKn")==1 || stringmatch(I_1d_plot,"FKneV")==1)
-		Label/W=$I_1d_plot left "F(K,n)"
-	elseif (stringmatch(I_1d_plot,"QKn")==1)
-		Label/W=$I_1d_plot left "Q"
-	elseif (stringmatch(I_1d_plot,"Beam_size")==1)
-		Label/W=$I_1d_plot left "Beam size (um)"
-		Label/W=$I_1d_plot bottom "Photon energy (keV)"
-	elseif (stringmatch(I_1d_plot,"Beam_div")==1)
-		Label/W=$I_1d_plot left "Beam divergence (urad)"
-		Label/W=$I_1d_plot bottom "Photon energy (keV)"
-	elseif (stringmatch(I_1d_plot,"CF_x")==1)
-		Label/W=$I_1d_plot left "Horizontal coherent fraction"
-		Label/W=$I_1d_plot bottom "Photon energy (keV)"
-	elseif (stringmatch(I_1d_plot,"CF_y")==1)
-		Label/W=$I_1d_plot left "Vertical coherent fraction"
-		Label/W=$I_1d_plot bottom "Photon energy (keV)"
-	elseif (stringmatch(I_1d_plot,"CF")==1)
-		Label/W=$I_1d_plot left "Coherent fraction"
-		Label/W=$I_1d_plot bottom "Photon energy (keV)"
-	endif
 	
-	setcolor()
-	TextBox/W=$I_1d_plot/C/N=$I_1d_plot/F=0/A=LB num2str(E_e)+" GeV, "+num2str(I_e*1000)+" mA, "+num2str(u_length/1000)+" m, period "+num2str(lu_t)+" mm, max K "+num2str(K_t)
+	
+		setcolor()
+		TextBox/W=$I_1d_plot/C/N=$I_1d_plot/F=0/A=LT num2str(E_e)+" GeV, "+num2str(I_e*1000)+" mA, "+num2str(u_length/1000)+" m, period "+num2str(lu_t)+" mm, max K "+num2str(K_t)
+	else
+		setcolor()
+		TextBox/W=$I_1d_plot/C/N=$I_1d_plot/F=0/A=LT "overlay mode"
+	endif
 end
 
 Function Gap_lu_K()
@@ -1259,46 +1226,17 @@ Function plot_field_lu()
 	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height
 	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, lu_0 = root:un:lu_0, lu_1 = root:un:lu_1
 	Variable i = 0, d_gap = (gap_1 - gap_0)/(gap_pnt-1), gap, lu = lu_1-(lu_1-lu_0)/10
-	String gapstr, m_plot, Field_lu_plot = "Field_lu_plot", gap_list, gap_wave, Field_gap_plot = "Field_gap_plot", g_plot
-	Variable win_restore = 0, win_restore_top, win_restore_bottom, win_restore_right, win_restore_left
+	String gapstr, m_plot, Field_lu_plot = "Field_lu_plot", gap_list, gap_wave
 	
 	DoWindow $Field_lu_plot
 	if (V_flag == 1)
-		win_restore = 1
-		GetWindow/Z $Field_lu_plot wsize
-		win_restore_top = V_top
-		win_restore_bottom = V_bottom
-		win_restore_right = V_right
-		win_restore_left = V_left
-		
 		DoWindow/K $Field_lu_plot
-	else
-		win_restore = 0
 	endif
-	
-//	DoWindow $Field_gap_plot
-//	if (V_flag == 1)
-//		win_restore = 1
-//		GetWindow/Z $Field_gap_plot wsize
-//		win_restore_top = V_top
-//		win_restore_bottom = V_bottom
-//		win_restore_right = V_right
-//		win_restore_left = V_left
-//		
-//		DoWindow/K $Field_gap_plot
-//	else
-//		win_restore = 0
-//	endif
 	
 	m_plot = "Gap_lu_field_K"		// plot matrix data: default: "Gap_lu_field_K"
 									// can be "Gap_lu_field_mw", "Gap_lu_field_fl", "Gap_lu_field_af"
-	
 	// K contour in field vs period plot
-	if (win_restore == 1)
-		Display/N=$Field_lu_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom)
-	else
-		Display/N=$Field_lu_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
-	endif
+	Display/N=$Field_lu_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
 	AppendMatrixContour/W=$Field_lu_plot $m_plot
 	ModifyContour/W=$Field_lu_plot $m_plot autoLevels={*,*,11}
 	ModifyGraph/W=$Field_lu_plot nticks=5,manTick=0,manMinor(bottom)={0,0}
@@ -1402,9 +1340,8 @@ Function calc_field_lu_w()		// wiggler mode
 				n_har = n_har - 1
 			endif
 			// sec 3.7, https://indico.ictp.it/event/a02011/contribution/1/material/0/0.pdf
-			//m_flux_lu_field_ag[i][j] = 1000*4*sqrt((1+m_flux_lu_field_K[i][j]^2/2)/(gg^2))	// angle mrad: a factor of 4 = 2 x 2 from both sides x2 and emission for each side x2
-			//m_flux_lu_field_ag[i][j] = 1000*2*m_flux_lu_field_K[i][j]/gg
-			m_flux_lu_field_ag[i][j] = 1000*2*sqrt(1+m_flux_lu_field_K[i][j]^2)/gg
+			m_flux_lu_field_ag[i][j] = 1000*4*sqrt((1+m_flux_lu_field_K[i][j]^2/2)/(gg^2))	// angle mrad: a factor of 4 = 2 x 2 from both sides x2 and emission for each side x2
+			//m_flux_lu_field_ag[i][j] = m_flux_lu_field_K[i][j]/gg
 			m_flux_lu_field_ha[i][j] = n_har
 			// undulator Fk
 			m_flux_lu_field_fk[i][j] = ((n_har*m_flux_lu_field_K[i][j])^2/((1+m_flux_lu_field_K[i][j]^2/2)^2))*(BESSELJ((n_har-1)/2,n_har*m_flux_lu_field_K[i][j]^2/(4*(1+m_flux_lu_field_K[i][j]^2/2)))-BESSELJ((n_har+1)/2,n_har*m_flux_lu_field_K[i][j]^2/(4*(1+m_flux_lu_field_K[i][j]^2/2))))^2
@@ -1473,21 +1410,12 @@ Function plot_field_lu_w()
 	
 	Variable i = 0, j=0, d_gap = (gap_1 - gap_0)/(gap_pnt-1), gap, d_lu = (lu_1-lu_0)/(lu_pnt-1), lu, n_har, plot_type, magnet_mode, eta_x, eta_y
 	String Period_field_plot = "Period_field_plot", m_plot, gapstr, g_plot, plot_add
-	Variable win_restore = 0, win_restore_top, win_restore_bottom, win_restore_right, win_restore_left
+	
 	String savedDF = GetDataFolder(1)
 	
 	DoWindow $Period_field_plot
 	if (V_flag == 1)
-		win_restore = 1
-		GetWindow/Z $Period_field_plot wsize
-		win_restore_top = V_top
-		win_restore_bottom = V_bottom
-		win_restore_right = V_right
-		win_restore_left = V_left
-		
 		DoWindow/K $Period_field_plot
-	else
-		win_restore = 0
 	endif
 	
 	Controlinfo/W=panelun setPlotWigg
@@ -1507,13 +1435,9 @@ Function plot_field_lu_w()
 	
 	m_plot = "Flux_lu_field_mw"
 	
-	if (win_restore == 1)
-		Display/N=$Period_field_plot/W=(win_restore_left, win_restore_top, win_restore_right, win_restore_bottom)
-	else
-		Display/N=$Period_field_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
-	endif
+	Display/N=$Period_field_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
 	AppendMatrixContour/W=$Period_field_plot $m_plot
-	ModifyContour/W=$Period_field_plot $m_plot autoLevels={*,*,41}
+	ModifyContour/W=$Period_field_plot $m_plot autoLevels={*,*,11}
 	ModifyGraph/W=$Period_field_plot nticks=5,manTick=0,manMinor(bottom)={0,0}
 	ModifyGraph/W=$Period_field_plot grid=1,tick=2,mirror=2,minor(left)=1,gridStyle=3,gridRGB=(34952,34952,34952)
 	// append image
@@ -1571,7 +1495,7 @@ Function plot_field_lu_w()
 	endif
 	
 	AppendMatrixContour/W=$Period_field_plot $plot_add
-	ModifyContour/W=$Period_field_plot $plot_add autoLevels={*,*,21}
+	ModifyContour/W=$Period_field_plot $plot_add autoLevels={*,*,6}
 	ModifyContour/W=$Period_field_plot $plot_add rgbLines=(43690,43690,43690), labelFStyle=2
 	
 	If (stringmatch(plot_add,"Flux_lu_field_ha")==1)
@@ -1762,8 +1686,8 @@ Function set_S_xr(ctrlName,varNum,varStr,varName) : SetVariableControl
 	NVAR sigma_xr = root:un:sigma_xr, sigma_xd = root:un:sigma_xd, emi_x = root:un:emi_x, emi_y = root:un:emi_y, coupling = root:un:coupling
 	emi_x = sigma_xr * sigma_xd *10^-12
 	coupling = emi_y/emi_x
-	printf "%.2e\r", emi_x
-	printf "%.2e\r", emi_y
+	//printf "%.2e\r", emi_x
+	//printf "%.2e\r", emi_y
 	K_lu_energy()
 end
 
@@ -1813,6 +1737,154 @@ Function set_cou(ctrlName,varNum,varStr,varName) : SetVariableControl
 	coupling = emi_y/emi_x
 	K_lu_energy()
 end
+
+Function set_preset(ctrlName, popNum, popStr) : PopupMenuControl
+	String ctrlName
+	Variable popNum
+	String popStr
+	
+	NVAR E_e = root:un:E_e, I_e = root:un:I_e
+	NVAR emi_x = root:un:emi_x, emi_y = root:un:emi_y, beta_x = root:un:beta_x, beta_y = root:un:beta_y, sigma_xr = root:un:sigma_xr, sigma_yr = root:un:aigma_yr
+	NVAR sigma_xd = root:un:sigma_xd, sigma_yd = root:un:aigma_yd, esp = root:un:esp, coupling = root:un:coupling
+	SVAR ring = root:un:ring, post = root:un:post
+	
+	if (popNum == 1)
+		ring = ""
+	elseif (popNum == 2) // SPS-II
+		E_e = 3
+		I_e = 0.30
+		emi_x = 9.5e-10
+		emi_y = 9.5e-12
+		beta_x = 9.99
+		beta_y = 1.6
+		sigma_xr = 97.44
+		sigma_yr = 3.9
+		sigma_xd = 9.754
+		sigma_yd = 2.437
+		esp = 0.00077
+		coupling = 0.01
+		ring = "_SPS-II"
+	elseif (popNum == 3) // SPring-8
+		E_e = 8
+		I_e = 0.10
+		emi_x = 2.395e-9
+		emi_y = 4.79e-12
+		beta_x = 31.2
+		beta_y = 5
+		sigma_xr = 317.1
+		sigma_yr = 4.894
+		sigma_xd = 8.762
+		sigma_yd = 0.9788
+		esp = 0.0011
+		coupling = 0.002
+		ring = "_SP8"
+	elseif (popNum == 4) //SPS-I
+		E_e = 1.2
+		I_e = 0.15
+		emi_x = 5.516e-8
+		emi_y = 3.74e-9
+		beta_x = 31.2
+		beta_y = 3.884
+		sigma_xr = 1313
+		sigma_yr = 120.6
+		sigma_xd = 42.15
+		sigma_yd = 32.91
+		esp = 0.0001
+		coupling = 0.0678
+		ring = "_SPS-I"
+	endif
+	post = ring
+End
+
+Function set_IDset(ctrlName, popNum, popStr) : PopupMenuControl
+	String ctrlName
+	Variable popNum
+	String popStr
+	
+	NVAR lu_t = root:un:lu_t, gap_0 = root:un:gap_0, M = root:un:M, K_t = root:un:K_t
+	SVAR ring = root:un:ring, post = root:un:post
+	//printf(ring)
+	if (popNum == 1)
+		post = ""
+	elseif (popNum == 2) // PPM32
+		PopupMenu settype, mode=1
+		lu_t = 32
+		gap_0 = 8
+		K_t = 2.4
+		post = ring + "_PPM32_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 3) // PPM60
+		PopupMenu settype, mode=1
+		lu_t = 60
+		gap_0 = 25.6
+		post = ring + "_PPM60_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 4) // PPM62
+		PopupMenu settype, mode=1
+		lu_t = 62
+		gap_0 = 8
+		post = ring + "_PPM62_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 5) // HYB19
+		PopupMenu settype, mode=2
+		lu_t = 19
+		gap_0 = 5.2
+		K_t = 1.79
+		post = ring + "_HYB19_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 6) // HYB20
+		PopupMenu settype, mode=2
+		lu_t = 20
+		gap_0 = 5
+		post = ring + "_HYB20_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 7) // HYB52
+		PopupMenu settype, mode=2
+		lu_t = 52
+		gap_0 = 7
+		post = ring + "_HYB52_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 8) // MMM10
+		PopupMenu settype, mode=10
+		lu_t = 10
+		gap_0 = 4.2
+		
+		M = 2
+		post = ring + "_MMM10_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 9) // MMM10
+		PopupMenu settype, mode=10
+		lu_t = 8
+		gap_0 = 3.2
+		
+		M = 2
+		post = ring + "_MMM8_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 10) // MMM10
+		PopupMenu settype, mode=10
+		lu_t = 6
+		gap_0 = 2.2
+		
+		M = 2
+		post = ring + "_MMM6_g" + num2str(gap_0) + "mm"
+	elseif (popNum == 11) // MMM10
+		PopupMenu settype, mode=10
+		lu_t = 4
+		gap_0 = 1.6
+		
+		M = 2
+		post = ring + "_MMM4_g" + num2str(gap_0) + "mm"
+	endif
+	set_lu_scale_func()
+End
+
+Function set_post(ctrlName,varNum,varStr,varName) : SetVariableControl
+	String ctrlName,varStr,varName
+	Variable varNum
+	
+	NVAR post = root:un:post
+End
+
+Function set_overlay(ctrlName,checked) : CheckBoxControl
+	String ctrlName
+	Variable checked
+	
+	NVAR overlay = root:un:overlay
+	overlay = checked
+End
+
 
 Function set_Type_mag(ctrlName, popNum, popStr) : PopupMenuControl
 	String ctrlName
@@ -1890,7 +1962,6 @@ Function set_T_a(ctrlName,varNum,varStr,varName) : SetVariableControl
 	
 	NVAR T_a = root:un:T_a
 	Gap_lu_K()
-	Plot_field_lu()
 end
 
 Function set_T_b(ctrlName,varNum,varStr,varName) : SetVariableControl
@@ -1899,7 +1970,6 @@ Function set_T_b(ctrlName,varNum,varStr,varName) : SetVariableControl
 	
 	NVAR T_b = root:un:T_b
 	Gap_lu_K()
-	Plot_field_lu()
 end
 
 Function set_T_c(ctrlName,varNum,varStr,varName) : SetVariableControl
@@ -1917,7 +1987,6 @@ Function set_Br(ctrlName,varNum,varStr,varName) : SetVariableControl
 	
 	NVAR Br = root:un:Br
 	Gap_lu_K()
-	Plot_field_lu()
 end
 
 Function set_M(ctrlName,varNum,varStr,varName) : SetVariableControl
@@ -1926,7 +1995,6 @@ Function set_M(ctrlName,varNum,varStr,varName) : SetVariableControl
 	
 	NVAR M = root:un:M
 	Gap_lu_K()
-	Plot_field_lu()
 end
 
 Function set_h_lu_r(ctrlName,varNum,varStr,varName) : SetVariableControl
@@ -1935,7 +2003,6 @@ Function set_h_lu_r(ctrlName,varNum,varStr,varName) : SetVariableControl
 	
 	NVAR h_lu_r = root:un:h_lu_r
 	Gap_lu_K()
-	Plot_field_lu()
 end
 
 Function set_gap_0(ctrlName,varNum,varStr,varName) : SetVariableControl
@@ -2126,16 +2193,21 @@ End
 Function set_lu_scale(ctrlName,varNum,varStr,varName) : SetVariableControl
 	String ctrlName,varStr,varName
 	Variable varNum
+	set_lu_scale_func()
+End
 	
+Function set_lu_scale_func()
 	NVAR K_t = root:un:K_t, lu_t = root:un:lu_t, E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length
 	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c
 	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
 	SVAR lu_str = root:un:lu_str, K_str = root:un:K_str
-	lu_str = "Period "+num2str(varNum)
+	
+	ControlInfo/W=panelun setluscale
+	lu_str = "Period "+num2str(V_Value)
 	Variable field, gap = gap_0	// gap at the minimum specified in the initial gap range.
 	String plot_type
 	
-	Controlinfo/W=panelun setType
+	//Controlinfo/W=panelun setType
 	
 	if (gap/lu_t > gap_lu_0 && gap/lu_t < gap_lu_1)
 		field = calc_field(gap, lu_t)
@@ -2145,7 +2217,7 @@ Function set_lu_scale(ctrlName,varNum,varStr,varName) : SetVariableControl
 		K_t = NaN
 	endif
 			
-	calc_1d(varNum, K_t)	
+	calc_1d(V_Value, K_t)	
 	K_str = "max K "+num2str(K_t)
 	
 	Controlinfo/W=panelun setPlotType
@@ -2256,16 +2328,22 @@ Function set_img_plot(ctrlName,checked) : CheckBoxControl
 	plot_field_lu_w()
 End
 
+Function config_type_mag(type)
+	Variable type
+	
+End
+
 Function calc_field(gap, lu)
 	Variable gap, lu
 	NVAR gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
 	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c
-	Variable field
+	Variable field, epsilon
 	
 	if (gap/lu > gap_lu_0 && gap/lu < gap_lu_1)
 		Controlinfo/W=panelun setType
 		if (V_Value == 10)
-			field = 2*Br*(sin(pi/M)/(pi/M))*exp(-pi*(gap/lu))*(1-exp(-2*pi*(h_lu_r)))
+			epsilon = 1/(1+1/M)
+			field = 2*Br*(sin(epsilon*pi/M)/(pi/M))*exp(-pi*(gap/lu))*(1-exp(-2*pi*(h_lu_r)))
 		elseif (V_Value == 8)
 			field = (0.28052+0.05798*lu-0.0009*lu^2+5.1E-6*lu^3)*exp(-pi*((gap/lu)-0.5))
 		else
@@ -2346,4 +2424,79 @@ function setcolor()
         ModifyGraph rgb($item)=(r,g,b)
     endfor
 end
+
+Function un_flux(n_har, field, period, length)
+	Variable n_har, field, period, length
+	Variable fk, flux, K, I_e, N
+	
+	N = length * 10^3 / period	// length in m, period in mm
+	I_e = 0.3	// current in ampere
+	K = 0.09336 * field * period	// field in Tesla, period in mm
+	fk = ((n_har*K)^2/(1 + K^2/2)^2)*(BESSELJ((n_har - 1)/2,n_har * K^2/(4 * (1 + K^2/2)))-BESSELJ((n_har + 1)/2,n_har * K^2/(4 * (1 + K^2/2))))^2
+	flux = 1.431 * 10^14 * N * (1 + K^2/2) * (fk/n_har) * I_e 
+	
+	return flux
+end
+
+Function un_pe(GeV, n_har, field, period)
+	Variable GeV, n_har, field, period
+	Variable K, pe, lambda, gamma_e
+	
+	gamma_e = GeV/0.000511
+	K = 0.09336 * field * period	// field in Tesla, period in mm
+	lambda = (period*1E-3/(2 * n_har * gamma_e^2)) * (1 + K^2/2)
+	pe = 1240E-9/lambda
+	
+	return pe
+end
+
+Function field_from_gap(mag_type, gap, period, nu)
+	variable mag_type, gap, period, nu
+	Variable Br = 1.24, M = 2, field, n, epsilon
+	
+	if (mag_type == 1)	// PPM
+		field = 2.076*exp((gap/period)*(-3.24+0*(gap/period)))
+	elseif (mag_type == 2)	// HYB
+		field = 3.694*exp((gap/period)*(-5.068+1.52*(gap/period)))
+	elseif (mag_type == 3)	// MMMs
+		n = 1 + M * nu
+		epsilon = 1/(1+1/M)
+		field = 2*Br*(sin(n * pi * epsilon/M)/(n * pi/M))*exp(-n*pi*(gap/period))*(1-exp(-2*n*pi*(0.5)))
+	endif
+	
+	return field
+end
+
+Function gap_from_field(mag_type, field, period)
+	variable mag_type
+	variable field, period
+	Variable Br = 1.24, M = 2, gap
+	
+	if (mag_type == 1)	// PPM
+		gap = period * (3.24 - sqrt(3.24^2 + 4 * 0.001 * ln(field/2.076)))/(2 * 0.001)
+	elseif (mag_type == 2)	// HYB
+		gap = period * (5.068 - sqrt(5.068^2 + 4 * 1.52 * ln(field/3.694)))/(2 * 1.52)
+	elseif (mag_type == 3)	// MMMs
+		gap = (period/pi) * ln((2 * Br * ((sin(pi/M))/(pi/M)) * (1 - exp(-2 * pi * 0.5)))/(field))
+	endif
+	
+	return gap
+end
+
+Function update_plot(mag_type, GeV, n_har, period, length)
+	variable mag_type, GeV, n_har, period, length
+	Variable Br = 1.24, M = 2, gap, flux, field = 1, pe
+	
+	gap = gap_from_field(mag_type, field, period)
+	pe = un_pe(GeV, n_har, field, period)
+	flux = un_flux(n_har, field, period, length)
+End
+
+//fk = ((n_har*K)^2/((1+K^2/2)^2))*(BESSELJ((n_har-1)/2,n_har*K^2/(4*(1+K^2/2)))-BESSELJ((n_har+1)/2,n_har*K^2/(4*(1+K^2/2))))^2
+//fl = 1.431*10^14*N*(1+K^2/2)*(Fk/n_har)*I_e 
+
+//field = 2*Br*(sin(pi/M)/(pi/M))*exp(-pi*(gap/lu))*(1-exp(-2*pi*(h_lu_r)))
+//field = (0.28052+0.05798*lu-0.0009*lu^2+5.1E-6*lu^3)*exp(-pi*((gap/lu)-0.5))
+//field = T_a*exp((gap/lu)*(T_b+T_c*(gap/lu)))
+
 
