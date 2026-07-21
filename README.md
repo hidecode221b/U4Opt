@@ -88,13 +88,19 @@ $$B_0 = a \cdot \exp \left[{g \over \lambda_u} \left( b + {g \over \lambda_u}c \
 
 by [K. Halbach, J. Phys. Colloques 44, C1-211-C1-216 (1983)](https://doi.org/10.1051/jphyscol:1983120) for a hybrid magnet (HYB), and 
 
-$$B (z) = 2 B_r \sum_{\nu=0} \cos(2 \pi n z/ \lambda_u) {\sin(n\pi\epsilon/M) \over (n\pi/M)} \left( 1 - e^{-2 n\pi h/\lambda_u} \right) e^{-\pi ng/\lambda_u}$$ 
+$$B (z) - i B (y) = 2 B_r \sum_{\nu=0} \cos(2 \pi n (z + iy)/ \lambda_u) {\sin(n\pi\epsilon/M) \over (n\pi/M)} \left( 1 - e^{-2 n\pi h/\lambda_u} \right) e^{-\pi ng/\lambda_u}$$ 
 
 $$n=1+M\nu, (\nu=0,1,2,...)$$
 
 $$\epsilon={1 \over (1+1/M)}$$
 
-by [K. Halbach, Nucl. Instrum. Methods 187, 109 (1981)](https://doi.org/10.1016/0029-554X(81)90477-8) for a pure permanent magnet (PPM). $M$ represents the number of magnets in a priod, and $h$ the height of magnet. The higher order magnetic field appears upon $M$. The `effective magnetic field` or `K` can be evaluated in the Fourier transform of the field simulation in the [Radia](https://github.com/hidecode221b/Radia_MPW) or in-situ measurement in magnet arrays.
+by [K. Halbach, Nucl. Instrum. Methods 187, 109 (1981)](https://doi.org/10.1016/0029-554X(81)90477-8) for a pure permanent magnet (PPM). $M$ represents the number of magnets in a priod, and $h$ the height of magnet. The higher order magnetic field appears upon $M$. It can be simplified to be a sine wave as described by [G. Brown et al., Nucl. Instrum. Methods 208, 65 (1983)](https://doi.org/10.1016/0167-5087(83)91105-5);
+
+$$B_0 = 2 B_r {\sin(\pi/M) \over (\pi/M)} \left( 1 - e^{-2\pi h/\lambda_u} \right) e^{-\pi g/\lambda_u}$$ 
+
+A typical undulator is based on four magnet blocks per period ($M=4$) and square cross section of blocks ($h=\lambda_u/4$).
+
+The `effective magnetic field` or `K` can be evaluated in the Fourier transform of the field simulation in the [Radia](https://github.com/hidecode221b/Radia_MPW) or in-situ measurement in magnet arrays.
 
 
 ### Preset
@@ -158,11 +164,13 @@ $${\partial F \over \partial (\Delta \omega/\omega)}= 1.33 \cdot 10^{13} E^2 I \
 
 and MPW generates its $2N$ times as illustrated in [https://www.cockcroft.ac.uk/wp-content/uploads/2014/12/Lecture-1.pdf](https://www.cockcroft.ac.uk/wp-content/uploads/2014/12/Lecture-1.pdf).
 
-The horizontal opening angle from the beam axis can be evaluated from the equation;
+The horizontal opening angle from the beam axis (one side) can be evaluated from the convolution of radiation and trajectory deviation angles described by [Roman Tatchyn, Nucl. Instrum. Methods in Phys. Research A 336, 361 (1993)](https://doi.org/10.1016/0168-9002(93)91121-3);
 
 ```math
-\theta_{\text{rad}} \approx \frac{\sqrt{1 + K^2}}{\gamma} \approx \frac{K}{\gamma}.
+\theta_{\text{rad}} \approx \sqrt{ \left( \frac{1}{\gamma} \right)^2 + \left( \frac{K}{\gamma} \right)^2 } = \frac{\sqrt{1 + K^2}}{\gamma} \approx \frac{K}{\gamma}.
 ```
+
+
 
 #### MPW power and angle limitation
 
