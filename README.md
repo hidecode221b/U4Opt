@@ -43,7 +43,7 @@ $$K_{n} = {e B_n \over 2 \pi m c} {\lambda_u \over n} $$
 
 $$B_{\mbox{eff}} = {2 \pi mc \over e} {K_{\mbox{eff}} \over \lambda_u } $$
 
-The effective field can be numerically evaluated from the Fourier transform analysis on the field simulated or measured as described by [Toshi Tanabe](https://doi.org/10.1088/1742-6596/3010/1/012006).
+The effective field can be numerically evaluated from the Fourier transform analysis on the field simulated or measured as described by [Toshi Tanabe](https://doi.org/10.1088/1742-6596/3010/1/012006) and [B.D. Patterson](https://doi.org/10.1016/j.nima.2004.11.018) based on [Roman Tatchyn](https://doi.org/10.1016/0168-9002(93)91121-3).
 
 $$B_{\mbox{eff}} = \sqrt{ B^2_1 + \left( B_3 \over 3 \right)^2 + \left( B_5 \over 5 \right)^2 + \cdot \cdot \cdot } $$
 
