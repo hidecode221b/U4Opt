@@ -174,7 +174,7 @@ The horizontal opening angle from the beam axis (one side) can be evaluated from
 
 #### MPW power and angle limitation
 
-The power of MPW is typically too high to deliver the beam in the beamline optics system. Therefore, the power of MPW shown in [https://www.cockcroft.ac.uk/wp-content/uploads/2014/12/Lecture-2.pdf](https://www.cockcroft.ac.uk/wp-content/uploads/2014/12/Lecture-2.pdf) determines the number of period or total length of wiggler. According to the acceptable maximum power and angle from MPW ($P_{max}$), the angular flux density at a specific photon energy can be evaluted in the field-period space at a gap of ID magnets as demonstrated by [O. Marcouillé et al](https://accelconf.web.cern.ch/e08/papers/wepc120.pdf) or [slide page 25](https://www.jlab.org/conferences/FLS2012/talks/Thur/preID-FLS12_WGIDv2.pdf).
+The power of MPW is typically too high to deliver the beam in the beamline optics system. Therefore, the power of MPW shown in [G. Brown et al., Nucl. Instrum. Methods 208, 65 (1983)](https://doi.org/10.1016/0167-5087(83)91105-5) and [https://www.cockcroft.ac.uk/wp-content/uploads/2014/12/Lecture-2.pdf](https://www.cockcroft.ac.uk/wp-content/uploads/2014/12/Lecture-2.pdf) determines the number of period or total length of wiggler. According to the acceptable maximum power and angle from MPW ($P_{max}$), the angular flux density at a specific photon energy can be evaluted in the field-period space at a gap of ID magnets as demonstrated by [O. Marcouillé et al](https://accelconf.web.cern.ch/e08/papers/wepc120.pdf) or [slide page 25](https://www.jlab.org/conferences/FLS2012/talks/Thur/preID-FLS12_WGIDv2.pdf).
 
 
 ## Usage
