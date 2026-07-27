@@ -190,6 +190,7 @@ Note that the you may need update the plots from the popup menu after changes in
 ## References
 
 ### Basic principles
+
 - [Characteristics of synchrotron radiation, Kwang‐Je Kim (1989).](https://doi.org/10.1063/1.38046)
 
 - [The properties of undulator radiation, M.R. Howells and B.M. Kincaid (1993).](https://cds.cern.ch/record/260372/files/P00021955.pdf)
