@@ -23,7 +23,7 @@ What it computes:
 | `Python/u4opt/gui.py` | PyQt5 interface |
 | `Python/tests/` | pytest suite, radiation-integral check, legacy comparison, Igor reference generator |
 
-![Diagram: One physics library, two front-ends, checked against each other (U4Opt v3 architecture · 3 layers in each front-end)](images/chart-80b28df2836c156b.png)
+![Diagram: One physics library, two front-ends, checked against each other (U4Opt v3 architecture · 3 layers in each front-end)](Images/chart-80b28df2836c156b.png)
 
 + Igor Pro: U4Opt.ipf · Python: u4opt package
 + Tabbed panel and graphs · U4\_Panel, U4\_Plot\*: sections 5 and 6 · Machine / Device / Undulator / Wiggler tabs (Igor Pro: U4Opt.ipf)
@@ -72,54 +72,54 @@ All undulator results follow Kim (1989) and the X-ray Data Booklet, with the ele
 
 **Resonance and K.** γ = E/0.51099895×10⁻³. Planar devices use 1 + K²/2, helical devices (Kx = Ky = K) use 1 + K² and only n = 1 on axis.
 
-```latex
+$$
 K = 0.09337\,B\,\lambda_u, \qquad \lambda_n = \frac{\lambda_u}{2n\gamma^2}\left(1+\frac{K^2}{2}\right), \qquad \varepsilon_n = \frac{hc}{\lambda_n} = \frac{0.9496\,n\,E^2}{\lambda_u[\mathrm{cm}]\,(1+K^2/2)}
-```
+$$
 
 **Brightness functions.**
 
-```latex
+$$
 F_n(K) = \frac{n^2K^2}{(1+K^2/2)^2}\left[J_{\frac{n-1}{2}}(\zeta)-J_{\frac{n+1}{2}}(\zeta)\right]^2, \quad \zeta=\frac{nK^2}{4(1+K^2/2)}, \quad Q_n=\frac{(1+K^2/2)F_n}{n}
-```
+$$
 
 Helical: F₁ = 2K²/(1+K²)² and Q₁ = 2K²/(1+K²).
 
 **Flux and angular flux density.** N = floor(L/λu).
 
-```latex
+$$
 F_n = 1.431\times10^{14}\,N\,Q_n\,I \;\;[\mathrm{ph/s/0.1\%bw}], \qquad \frac{d^2F_n}{d\Omega} = 1.744\times10^{14}\,N^2E^2I\,F_n \;\;[\mathrm{ph/s/mrad^2/0.1\%bw}]
-```
+$$
 
 **Power.** G(K) → 1 for K ≫ 1; the helical on-axis density comes from integrating the fundamental line (width 1/N).
 
-```latex
+$$
 P = 0.633\,E^2B^2LI\;[\mathrm{kW}], \qquad \frac{dP}{d\Omega} = 10.84\,B\,E^4\,I\,N\,G(K)\;[\mathrm{W/mrad^2}], \qquad G(K)=\frac{K\left(K^6+\frac{24}{7}K^4+4K^2+\frac{16}{7}\right)}{(1+K^2)^{7/2}}
-```
+$$
 
 **Photon and electron beams.** Normalised energy spread ε = 2πnNσE. Model *Kim* uses Qs/2 for the size so that σE = 0 gives Kim's values; model *Tanaka–Kitamura* uses Qs as published (source size twice Kim's at σE = 0).
 
-```latex
+$$
 \sigma_r = \frac{\sqrt{2\lambda L}}{4\pi}\,\frac{Q_s(\epsilon)}{2}, \quad \sigma_r' = \sqrt{\frac{\lambda}{2L}}\,Q_a(\epsilon), \quad Q_a(x)=\left[\frac{2x^2}{-1+e^{-2x^2}+\sqrt{2\pi}\,x\,\mathrm{erf}(\sqrt2 x)}\right]^{1/2}, \quad Q_s(x)=2\,[Q_a(x/4)]^{2/3}
-```
+$$
 
-```latex
+$$
 \sigma_x=\sqrt{\varepsilon_x\beta_x+(\eta_x\sigma_E)^2},\;\; \sigma_x'=\sqrt{\varepsilon_x/\beta_x},\;\; \varepsilon_y=\kappa\,\varepsilon_x, \qquad \Sigma_x=\sqrt{\sigma_r^2+\sigma_x^2},\;\; \Sigma_x'=\sqrt{\sigma_r'^2+\sigma_x'^2}
-```
+$$
 
 **Brilliance, coherence, phase error.** With σE = 0 the brilliance is identical to Huang et al. (2017), √(εr²+ε²+εrε(ζ+1/ζ)) with εr = λ/4π and ζ = 2πβ/L.
 
-```latex
+$$
 B = \frac{F_n\,R_\phi}{4\pi^2\,\Sigma_x\Sigma_x'\Sigma_y\Sigma_y'}, \qquad CF_{x,y}=\frac{\lambda/4\pi}{\Sigma_{x,y}\Sigma_{x,y}'}, \qquad F_{coh}=F_n R_\phi\,CF_xCF_y, \qquad R_\phi=e^{-(n\sigma_\phi)^2}
-```
+$$
 
 **On-axis AFD: filament versus beam.** Both give the photon flux per unit solid angle exactly on the axis (ph/s/mrad²/0.1%bw); they differ in the electron beam assumed.
 
 - **Filament** (`afd`): every electron travels exactly on axis, with zero emittance, zero energy spread and no phase error. This is the single-electron peak 1.744×10¹⁴ N²E²I F\_n above. It grows as N² because the emission cone narrows (≈√(λ/2L)) as the device gets longer. It is an upper limit that a real ring does not reach.
 - **With beam** (`afd_eff`): the same photons spread over the real, wider cone.
 
-```latex
+$$
 \left.\frac{d^2F}{d\Omega}\right|_{beam} = \left.\frac{d^2F}{d\Omega}\right|_{filament} R_\phi\,\frac{\sigma_r'(0)^2}{\Sigma_x'\Sigma_y'}, \qquad \Sigma' = \sqrt{\sigma_r'^2+\sigma_e'^2}
-```
+$$
 
 Three effects lower it: the electron divergence σe′ = √(ε/β) (electrons cross the device at slightly different angles, so their cones overlap only partly); the energy spread, which widens the photon cone through the Tanaka–Kitamura factor Qa, mostly at high n because ε = 2πnNσE grows with n; and the phase error Rφ = exp(−(nσφ)²), also mostly at high n. The central-cone flux is essentially unchanged; the photons are spread over a larger solid angle.
 
@@ -136,13 +136,13 @@ Use the filament value to compare devices on an ideal footing (as in the X-ray D
 
 The peak field B(g, λu) sets K = 0.09337 B λu at each gap; outside the validity window g/λu ∈ (gl\_min, gl\_max) the field is NaN, so gap curves stop where the fit is not valid (Elleaume's fits hold for 0.1 < g/λu < 1). The target K (K from field at min gap) is the exception: since v3.14 / Igor v3.06 it extrapolates the model outside that window, so it keeps following the minimum-gap line at short periods instead of keeping an old K. The read-out then warns "gap/λu … outside …: field model extrapolated", and on the K–period map (Python) the marker turns hollow and the extrapolated parts of the gap curves are drawn thin dashed.
 
-```latex
+$$
 \text{Exponential: } B = a\,\exp\!\left[\frac{g}{\lambda_u}\left(b + c\,\frac{g}{\lambda_u}\right)\right] \qquad \text{Halbach PPM: } B = 2B_r\,\frac{\sin(\epsilon\pi/M)}{\pi/M}\left(1-e^{-2\pi h/\lambda_u}\right)e^{-\pi g/\lambda_u}
-```
+$$
 
-```latex
+$$
 \text{SCU (Kim 2005): } B = \left(0.28052+0.05798\lambda_u-0.0009\lambda_u^2+5.1\times10^{-6}\lambda_u^3\right)e^{-\pi(g/\lambda_u-0.5)}
-```
+$$
 
 | # | Model | a (T) | b | c | Source |
 | --- | --- | --- | --- | --- | --- |
@@ -163,17 +163,17 @@ The peak field B(g, λu) sets K = 0.09337 B λu at each gap; outside the validit
 
 A multipole wiggler (MPW) is treated as 2N bending-magnet sources at its peak field; its spectrum is set by the critical energy, and its length by the power the beamline can take.
 
-```latex
+$$
 \varepsilon_c = 0.665\,E^2B\;[\mathrm{keV}], \quad y=\frac{\varepsilon}{\varepsilon_c}, \quad G_1(y)=y\int_y^\infty K_{5/3}(t)\,dt, \quad H_2(y)=y^2K_{2/3}^2(y/2)
-```
+$$
 
-```latex
+$$
 \frac{dF}{d\theta}=2.457\times10^{13}\,E\,I\,G_1(y)\;[\mathrm{ph/s/mrad/0.1\%bw}], \qquad \frac{d^2F}{d\Omega}=1.327\times10^{13}\,E^2I\,H_2(y), \qquad \text{MPW} = 2N\times\text{BM}
-```
+$$
 
-```latex
+$$
 P' = 0.633\,E^2B^2I\;[\mathrm{kW/m}], \quad L_{P} = \frac{P_{max}}{P'}, \quad N_P = \frac{L_P}{\lambda_u}, \quad \theta_{fan} = \frac{2\sqrt{1+K^2}}{\gamma}\;(\text{Tatchyn 1993})
-```
+$$
 
 - G₁ is tabulated once from a numerical integral of K₅/₃ (4000 points in Igor, a cubic spline of 1200 points in Python; error < 10⁻⁵).
 - The bending-magnet field is the BM field input, or, when it is 0, the empirical estimate from the 2018 light-source list (`LS/Lightsources2018.csv`): circumference C(E) fit, ρ = C/(2π·4.5), B = 3.3356E/ρ (1.04 T at 3 GeV).
@@ -217,14 +217,14 @@ Log-scaled quantities are displayed as log₁₀ in the copy `<window>_z`; the `
 
 **Command line.** Every physics function takes explicit arguments, so it can be used in your own procedures or in a table formula:
 
-```
+$$
 print U4_Eph(20, 2.03, 3, 3, 0)                 // keV: period mm, K, n, E GeV, 0 planar / 1 helical
 print U4_Flux(100, 2.03, 3, 0.3, 0)             // ph/s/0.1%bw: N, K, n, I, pol
 print U4_FieldModel(2, 5, 20, 3.694, -5.068, 1.52, 0, 1, 0, 1, 0.001, 1)   // T, hybrid at 5 mm gap
 print U4_BMFlux(3, 0.3, 1.04, 10)               // BM ph/s/mrad/0.1%bw at 10 keV
 U4_PrintSummary()                               // table of the target device
 U4_ApplyRing("SPring-8"); U4_ApplyID("HYB19"); U4_Refresh()
-```
+$$
 
 The v2 helpers `un_flux`, `un_pe`, `field_from_gap` and `gap_from_field` still exist with their old arguments; `un_flux` now uses the panel current instead of a fixed 0.3 A. The old XAS-edge overlay still works: load `XAS_edges.txt` as delimited text into root (waves `Element`, `K_x`/`K_y`, `L3_x`/`L3_y`, `M5_x`/`M5_y`) and they appear on tuning plots versus energy.
 
@@ -259,7 +259,7 @@ To save one part only, use *File › Save ring preset only…* or *File › Save
 
 **Scripting.** The GUI is optional; everything is in `u4opt`:
 
-```python
+$$python
 from u4opt import Params, model, physics as ph, apply_preset, RING_PRESETS
 
 p = Params()                                  # SPS-II defaults
@@ -270,7 +270,7 @@ t = model.tuning(p)                           # t["curves"][n]["brill"] vs t["cu
 w = model.wiggler_map(p)                      # field-period maps
 print(ph.photon_energy(20, 2.03, 3, 3.0))    # 4.19 keV
 model.export_csv("map.csv", {"period_mm": m["lu"], "K": m["K"], "brill": m["brill"]})
-```
+$$
 
 Parameter names match the Igor globals (Python `E`, `I`, `L`, `sigE`, `magnet` correspond to Igor `E_e`, `I_e`, `L_id`, `sig_E`, `mag_type`).
 
