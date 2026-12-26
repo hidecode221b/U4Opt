@@ -1,7 +1,7 @@
 # U4Opt: Undulator plot for the period optimization
 
 ## Preface
-Readme for version 3 is available from [here](Readme_v3.md).
+Readme for version 3 is available from [here](README_v3.md).
 
 ## Introduction
 
