@@ -217,14 +217,14 @@ Log-scaled quantities are displayed as log₁₀ in the copy `<window>_z`; the `
 
 **Command line.** Every physics function takes explicit arguments, so it can be used in your own procedures or in a table formula:
 
-$$
+```
 print U4_Eph(20, 2.03, 3, 3, 0)                 // keV: period mm, K, n, E GeV, 0 planar / 1 helical
 print U4_Flux(100, 2.03, 3, 0.3, 0)             // ph/s/0.1%bw: N, K, n, I, pol
 print U4_FieldModel(2, 5, 20, 3.694, -5.068, 1.52, 0, 1, 0, 1, 0.001, 1)   // T, hybrid at 5 mm gap
 print U4_BMFlux(3, 0.3, 1.04, 10)               // BM ph/s/mrad/0.1%bw at 10 keV
 U4_PrintSummary()                               // table of the target device
 U4_ApplyRing("SPring-8"); U4_ApplyID("HYB19"); U4_Refresh()
-$$
+```
 
 The v2 helpers `un_flux`, `un_pe`, `field_from_gap` and `gap_from_field` still exist with their old arguments; `un_flux` now uses the panel current instead of a fixed 0.3 A. The old XAS-edge overlay still works: load `XAS_edges.txt` as delimited text into root (waves `Element`, `K_x`/`K_y`, `L3_x`/`L3_y`, `M5_x`/`M5_y`) and they appear on tuning plots versus energy.
 
@@ -259,7 +259,7 @@ To save one part only, use *File › Save ring preset only…* or *File › Save
 
 **Scripting.** The GUI is optional; everything is in `u4opt`:
 
-$$python
+```python
 from u4opt import Params, model, physics as ph, apply_preset, RING_PRESETS
 
 p = Params()                                  # SPS-II defaults
@@ -270,7 +270,7 @@ t = model.tuning(p)                           # t["curves"][n]["brill"] vs t["cu
 w = model.wiggler_map(p)                      # field-period maps
 print(ph.photon_energy(20, 2.03, 3, 3.0))    # 4.19 keV
 model.export_csv("map.csv", {"period_mm": m["lu"], "K": m["K"], "brill": m["brill"]})
-$$
+```
 
 Parameter names match the Igor globals (Python `E`, `I`, `L`, `sigE`, `magnet` correspond to Igor `E_e`, `I_e`, `L_id`, `sig_E`, `mag_type`).
 
