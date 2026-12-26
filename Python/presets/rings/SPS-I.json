@@ -1,0 +1,14 @@
+{
+  "u4opt": 3,
+  "kind": "ring",
+  "params": {
+    "E": 1.2,
+    "I": 0.15,
+    "emit_x": 5.516e-08,
+    "coupling": 0.0678,
+    "beta_x": 31.2,
+    "beta_y": 3.884,
+    "eta_x": 0.0,
+    "sigE": 0.0001
+  }
+}
