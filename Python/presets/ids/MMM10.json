@@ -1,0 +1,18 @@
+{
+  "u4opt": 3,
+  "kind": "id",
+  "params": {
+    "mode": "planar",
+    "magnet": "Halbach",
+    "a": 2.076,
+    "b": -3.24,
+    "c": 0.0,
+    "Br": 1.24,
+    "M": 2,
+    "h_ratio": 0.5,
+    "fill": 0.6666666666666666,
+    "gap_min": 4.2,
+    "lu_t": 10.0,
+    "K_auto": true
+  }
+}

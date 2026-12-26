@@ -1,0 +1,14 @@
+{
+  "u4opt": 3,
+  "kind": "id",
+  "params": {
+    "mode": "planar",
+    "magnet": "HYB",
+    "a": 3.694,
+    "b": -5.068,
+    "c": 1.52,
+    "gap_min": 5.2,
+    "lu_t": 19.0,
+    "K_auto": true
+  }
+}

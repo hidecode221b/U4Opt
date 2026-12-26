@@ -1,0 +1,27 @@
+{
+  "u4opt": 3,
+  "kind": "id",
+  "params": {
+    "L": 1.5,
+    "mode": "planar",
+    "n_har": 7,
+    "phase_err": 0.0,
+    "photon_model": "kim",
+    "magnet": "HYB",
+    "a": 3.694,
+    "b": -5.068,
+    "c": 1.52,
+    "Br": 1.24,
+    "M": 2,
+    "h_ratio": 0.5,
+    "fill": 0.6666666666666666,
+    "gl_min": 0.001,
+    "gl_max": 1.0,
+    "gap_min": 6.0,
+    "gap_max": 10.0,
+    "gap_pts": 4,
+    "lu_t": 23.0,
+    "K_t": 2.0,
+    "K_auto": true
+  }
+}
