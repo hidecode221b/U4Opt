@@ -1,2503 +1,1998 @@
 #pragma TextEncoding = "UTF-8"
 #pragma rtGlobals=3				// Use modern global access method and strict wave access
 #pragma DefaultTab={3,20,4}		// Set default tab width in Igor Pro 9 and later
+#pragma IgorVersion=8.00
+#pragma version=3.06
+
+//=============================================================================================
+// U4Opt v3 : analytic undulator / wiggler / bending-magnet radiation for ID optimisation
+// Copyright (C) 2024-2026 Hideki NAKAJIMA, Synchrotron Light Research Institute, Thailand. GPL-3.0
+// v1 2024.01.18, v2 rev. 2026.07.11, v3 2026.10 (refactor: one physics library shared with the
+// Python package u4opt; tabbed panel; undulator / wiggler code separated; bug fixes, see manual)
+// v3.01 2026.10.20: smooth target-period slider -- live drag updates only the data that depend on
+//       the target device (marker, tuning curves, BM/MPW) in place, without rebuilding windows
+// v3.02 2026.10.20: slider drag throttled (<= 12 updates/s, data only, no DoUpdate inside the
+//       action procedure) with a one-shot background catch-up and a full update on mouse-up;
+//       defaults L = 3 m, gap to 10 mm, tuning K from 0.5; tuning title at bottom left;
+//       Macros > U4Opt reset to defaults
+// v3.03 2026.10.20: wiggler map defaults to contour; own colour table, reverse and contour levels;
+//       target-device marker (period, field at min gap) on the wiggler map, moved by the slider
+// v3.04 2026.10.28: import / export of ring and ID settings as key=value text files
+// v3.05 2026.11.09: tuning curves of low-K devices (target K below the K start) tune from 0.1*K_t
+// v3.06 2026.11.09: target K extrapolates the field model outside the valid gap/period range
+//       (same file format and key names as the Python front-end)
+//
+// FILE LAYOUT
+//   1. Menu, constants, structures
+//   2. Physics library  (pure functions, no globals)  -- same formulas as u4opt/physics.py
+//   3. Parameters       (globals in root:Packages:U4Opt, presets)
+//   4. Calculation layer (results as waves in root:U4Opt)
+//   5. Plot layer
+//   6. Panel and control procedures
+//   7. Self test, legacy wrappers
+//
+// UNITS: E GeV, I A, L m, period mm, B T, photon energy keV, emittance m rad, beta m,
+//        sizes um, divergences urad (in result waves), power kW, power density kW/mrad^2
+//=============================================================================================
 
 Menu "Macros"
-	"Undulator"
+	"U4Opt panel (undulator && wiggler)", U4_Panel()
+	"U4Opt summary of target device", U4_PrintSummary()
+	"U4Opt self test", U4_SelfTest()
+	"U4Opt reset to defaults", U4_ResetDefaults()
+	"-"
+	"U4Opt import ring/ID settings...", U4_ImportSettings("")
+	"U4Opt export ring settings...", U4_ExportSettings("ring", "")
+	"U4Opt export ID settings...", U4_ExportSettings("id", "")
 End
 
-// Hideki NAKAJIMA (c) 2024.01.18, rev. 2026.07.11
-// load delimited text "XAS_edges.txt" for Flux/en plot
+//---------------------------------------------------------------------------------------------
+// 1. Constants and structures
+//---------------------------------------------------------------------------------------------
+Constant U4_ME_C2 = 0.51099895e-3		// GeV
+Constant U4_HC = 1.239841984e-6			// eV m
+Constant U4_ECH = 1.602176634e-19		// C
+Constant U4_KCOEF = 0.09337				// K = U4_KCOEF * B[T] * lu[mm]
+Constant U4_CFLUX = 1.431e14			// central-cone flux
+Constant U4_CAFD = 1.744e14				// on-axis angular flux density
+Constant U4_CBMF = 2.457e13				// BM flux per mrad
+Constant U4_CBMA = 1.327e13				// BM on-axis angular flux density
+Constant U4_CEC = 0.665					// critical energy keV
+Constant U4_CPTOT = 0.633				// total power kW
+Constant U4_CPD = 10.84					// on-axis power density W/mrad^2
 
-Function Undulator() : Panel
-	String saveDF = GetDataFolder(1), panelun = "Undulator", homeDF = "root:un"
-	
-	DoWindow panelun
-	if (V_flag == 1)
-		DoWindow/F panelun
-		Abort
+StrConstant ksPkg = "root:Packages:U4Opt"
+StrConstant ksRes = "root:U4Opt"
+StrConstant ksPanel = "U4OptPanel"
+
+// undulator quantities (keys, labels, log flags) -- same keys as model.UND_QUANTITIES in Python
+StrConstant ksUndKeys = "eph;Fn;Qn;flux;flux_eff;afd;afd_eff;brill;coh_flux;cf;cf_x;cf_y;sr;srp;Sx;Sy;Sxp;Syp;ptot;pd;B"
+StrConstant ksUndLabels = "Photon energy (keV);F_n(K);Q_n(K);Flux in central cone (ph/s/0.1%bw);Flux with phase error (ph/s/0.1%bw);On-axis AFD filament (ph/s/mrad2/0.1%bw);On-axis AFD with beam (ph/s/mrad2/0.1%bw);Brilliance (ph/s/mm2/mrad2/0.1%bw);Coherent flux (ph/s/0.1%bw);Coherent fraction x*y;Coherent fraction x;Coherent fraction y;Photon natural size (um);Photon natural divergence (urad);Total size x (um);Total size y (um);Total divergence x (urad);Total divergence y (urad);Total power (kW);On-axis power density (kW/mrad2);Peak field (T)"
+StrConstant ksUndLog = "0;0;0;1;1;1;1;1;1;0;0;0;0;0;0;0;0;0;0;0;0"
+StrConstant ksTuneKeys = "flux;flux_eff;afd;afd_eff;brill;coh_flux;cf;cf_x;cf_y;sr;srp;Sx;Sy;Fn;Qn;GK;eph"
+StrConstant ksTuneLabels = "Flux (central cone);Flux with phase error;On-axis AFD (filament);On-axis AFD (with beam);Brilliance;Coherent flux;Coherent fraction;Coherent fraction x;Coherent fraction y;Photon natural size;Photon natural divergence;Total size x;Total size y;F_n(K) vs K;Q_n(K) vs K;G(K) vs K;Photon energy vs K"
+StrConstant ksWigKeys = "w_flux_pmax;w_afd_pmax;w_afd;u_afd;u_flux;u_brill"
+StrConstant ksWigLabels = "Wiggler flux, L limited by Pmax (ph/s/mrad/0.1%bw);Wiggler AFD, L limited by Pmax (ph/s/mrad2/0.1%bw);Wiggler AFD at fixed L (ph/s/mrad2/0.1%bw);Undulator AFD at fixed L, best harmonic (ph/s/mrad2/0.1%bw);Undulator flux at fixed L, best harmonic (ph/s/0.1%bw);Undulator brilliance at fixed L, best harmonic (ph/s/mm2/mrad2/0.1%bw)"
+StrConstant ksWigExtraKeys = "none;fan;u_n;K;Np;ppm;p_tot;length;pd"
+StrConstant ksWigExtraLabels = "none;Fan angle (mrad);Harmonic number;K;Number of periods;Power per metre (kW/m);Total power (kW);Device length (m);On-axis power density (kW/mrad2)"
+StrConstant ksMagnets = "PPM (Elleaume);HYB V-Permendur (Elleaume);HYB Fe;HYB Co-Fe;CPM cryogenic PPM;CPH cryogenic hybrid;SCM Nb-Ti (Elleaume);Custom (a,b,c);PPM Halbach (Br,M,h,fill);SCU (Kim 2005)"
+// a;b;c of the exponential models 1..8 (8 = custom start values)
+StrConstant ksMagA = "2.076;3.694;3.381;3.33;3.502;4.625;12.42;2.076"
+StrConstant ksMagB = "-3.24;-5.068;-4.73;-5.47;-3.604;-5.251;-4.79;-3.24"
+StrConstant ksMagC = "0;1.52;1.198;1.8;0.359;2.079;0.385;0"
+StrConstant ksRings = "SPS-II;SPring-8;SPS-I"
+// settings files: numeric globals written for each kind (names shared with Python, see params.py)
+StrConstant ksRingFileKeys = "E_e;I_e;emit_x;coupling;beta_x;beta_y;eta_x;sig_E;bm_B"
+StrConstant ksIDFileKeys = "L_id;pol;n_har;ph_err;ph_model;mag_type;mag_a;mag_b;mag_c;Br;M_blk;h_ratio;fill_f;gl_min;gl_max;gap_min;gap_max;gap_pnt;lu_t;K_t;K_auto"
+StrConstant ksSetFilter = "U4Opt settings (*.txt):.txt;All Files:.*;"
+StrConstant ksIDs = "PPM32;PPM60;PPM62;HYB19;HYB20;HYB52;MMM10;MMM8;MMM6;MMM4;APPLE-II (helical)"
+
+// electron-beam and device parameters needed by the point calculation
+Structure U4Par
+	Variable E_e
+	Variable I_e
+	Variable L_id
+	Variable emit_x
+	Variable emit_y
+	Variable beta_x
+	Variable beta_y
+	Variable eta_x
+	Variable sig_E
+	Variable ph_err
+	Variable pol			// 0 planar, 1 helical
+	Variable ph_model		// 0 Kim, 1 Tanaka-Kitamura
+EndStructure
+
+// all undulator quantities at one (period, K, harmonic)
+Structure U4Res
+	Variable eph
+	Variable B
+	Variable N
+	Variable Fn
+	Variable Qn
+	Variable flux
+	Variable flux_eff
+	Variable afd
+	Variable afd_eff
+	Variable brill
+	Variable coh_flux
+	Variable cf
+	Variable cf_x
+	Variable cf_y
+	Variable sr
+	Variable srp
+	Variable Sx
+	Variable Sy
+	Variable Sxp
+	Variable Syp
+	Variable ptot
+	Variable pd
+EndStructure
+
+//---------------------------------------------------------------------------------------------
+// 2. Physics library (pure functions)                     references: see the U4Opt manual
+//---------------------------------------------------------------------------------------------
+Function U4_Gamma(E)						// Lorentz factor
+	Variable E
+	return E / U4_ME_C2
+End
+
+Function U4_KfromB(B, lu)					// K from peak field (T) and period (mm)
+	Variable B, lu
+	return U4_KCOEF * B * lu
+End
+
+Function U4_BfromK(K, lu)					// peak field (T)
+	Variable K, lu
+	return K / (U4_KCOEF * lu)
+End
+
+Function U4_KFac(K, pol)					// 1+K^2/2 (planar) or 1+K^2 (helical, K = Kx = Ky)
+	Variable K, pol
+	return pol == 1 ? 1 + K^2 : 1 + K^2 / 2
+End
+
+Function U4_Lambda(lu, K, n, E, pol)		// resonant wavelength (m), on axis
+	Variable lu, K, n, E, pol
+	return lu * 1e-3 / (2 * n * U4_Gamma(E)^2) * U4_KFac(K, pol)
+End
+
+Function U4_Eph(lu, K, n, E, pol)			// photon energy (keV)
+	Variable lu, K, n, E, pol
+	return U4_HC / U4_Lambda(lu, K, n, E, pol) * 1e-3
+End
+
+Function U4_KforE(eph, lu, n, E, pol)		// K giving harmonic n at eph (keV); NaN if unreachable
+	Variable eph, lu, n, E, pol
+	Variable r = U4_Eph(lu, 0, n, E, pol) / eph - 1
+	if (r < 0)
+		return NaN
 	endif
-	
-	If (DataFolderExists("un") ==0)
-		NewDataFolder/O/S root:un
-		Variable/G loadpos = 10 
-		// default: winsize = 1, winpos = 910, w_width=300, w_height=350
-		// macbook11: winsize = 1, winpos = 400, w_width=900, w_height=700
-		Variable/G winsize = 2, winpos = 400, w_width=900, w_height=700
-		Variable/G E_e = 3, I_e = 0.30, u_length = 2000, n_har = 7, ph_err = 0
-		Variable/G T_a = 2.076, T_b = -3.24, T_c = 0, crev, gplot, xplot, K_max = 5
-		Variable/G PPM_a = 2.076, PPM_b = -3.24, PPM_c = 0, Br = 1.38, M = 4, h_lu_r = 0.5
-		Variable/G HYB_a = 3.694, HYB_b = -5.068, HYB_c = 1.52 // https://doi.org/10.1016/S0168-9002(00)00544-1
-		Variable/G HFe_a = 3.381, HFe_b = -4.73, HFe_c = 1.198 // https://doi.org/10.1016/S0168-9002(00)00544-1
-		Variable/G HCo_a = 3.33, HCo_b = -5.47, HCo_c = 1.8 // https://doi.org/10.1016/j.nima.2005.03.150 or 10.1051/jphyscol:1983120
-		Variable/G CPM_a = 3.502, CPM_b = -3.604, CPM_c = 0.359 // https://publications.anl.gov/anlpubs/2017/07/137001.pdf
-		Variable/G CPH_a = 4.625, CPH_b = -5.251, CPH_c = 2.079 // https://doi.org/10.1103/PhysRevAccelBeams.20.064801
-		Variable/G SCM_a = 12.42, SCM_b = -4.79, SCM_c = 0.385 // https://doi.org/10.1016/S0168-9002(00)00544-1
-		// SCM(Kim) // https://doi.org/10.1016/j.nima.2005.03.150
-		// ref. https://doi.org/10.3389/fphy.2023.1204073
-		Variable/G lu_0 = 15, lu_1 = 25, lu_t = 20, lu_pnt = 71, K_0 = 1, K_1 = 3, K_t = 2, K_pnt = 21
-		Variable/G gap_0 = 4, gap_1 = 5.5, gap_pnt = 4, gap_lu_0 = 0.001, gap_lu_1 = 1 // limit of gap/lu range, default 0.1 < gap/lu < 1.0
-		Variable/G fld_0 = 1, fld_1 = 8, fld_pnt = 100, iplot=0
-		Variable/G sigma_xr = 97.44, sigma_yr = 3.9, sigma_xd = 9.754, sigma_yd = 2.437, pe_wigg = 50, max_power = 25
-		Variable/G emi_x = 9.6E-10, emi_y = 9.6E-12, beta_x = 9.99, beta_y = 1.6, esp = 0.00077 // emi9.5E-10/7.6E-12, beta9.95/1.6, esp0.00077
-		Variable/G overlay, coupling = emi_y/emi_x // 0.01
-		String/G lu_str= "Period "+num2str(lu_t), K_str = "max K "+num2str(K_t), ring = "", post = ""
-	else
-		SetDataFolder root:un
-		//String/G File_Name, Full
-		Variable/G E_e, I_e, u_length, n_har, T_a, T_b, T_c, crev, gplot, xplot, PPM_a, PPM_b, PPM_c, HYB_a, HYB_b, HYB_c, Br, M, h_lu_r, ph_err
-		Variable/G CPM_a, CPM_b, CPM_c, SCM_a, SCM_b, SCM_c, fld_0, fld_1, fld_pnt, iplot
-		Variable/G lu_0, lu_1, lu_t, lu_pnt, K_0, K_1, K_t, K_pnt, gap_0, gap_1, gap_pnt, gap_lu_0, gap_lu_1, K_max
-		Variable/G winsize, winpos, loadpos, w_width, w_height
-		Variable/G sigma_xr, sigma_yr, sigma_xd, sigma_yd, pe_wigg, max_power
-		Variable/G emi_x, emi_y, beta_x, beta_y, esp, coupling, overlay
-		String/G lu_str, K_str, ring, post
+	return pol == 1 ? sqrt(r) : sqrt(2 * r)
+End
+
+Function U4_Fn(K, n, pol)					// on-axis brightness function F_n(K)
+	Variable K, n, pol
+	Variable a, xx
+	if (pol == 1)
+		return n == 1 ? 2 * K^2 / (1 + K^2)^2 : 0
 	endif
-	
-	NewPanel /W=(loadpos,10,loadpos+370,550)/N=panelun as "Undulator"
-	
-	TitleBox tit_un_opt,title="Machine parameters",pos={10,10},size={100, 40},fsize=14,frame=0
-	SetVariable setE_e pos={10,40},size={150,30},title="Beam energy (GeV):",limits={0.1,10,0},value=E_e, proc = set_E_e
-	SetVariable setI_e pos={10,60},size={150,30},title="Beam current (A):",limits={0.0001,10,0},value=I_e, proc = set_I_e
-	SetVariable setu_length pos={10,80},size={150,30},title="Total length (mm):",limits={10,100000,0},value=u_length, proc = set_u_length
-	SetVariable setn_har pos={10,100},size={150,30},title="Harmonics (odd):",limits={1,1001,2},value=n_har, proc = set_n_har
-	TitleBox tit_lambda_u_range,title="Undulator period (mm)",pos={10,130},size={100, 20},frame=0
-	TitleBox tit_lambda_u_0,title="Initial:",pos={10,145},size={50, 20},frame=0
-	TitleBox tit_lambda_u_1,title="End:",pos={60,145},size={50, 20},frame=0
-	TitleBox tit_lambda_u_p,title="# points:",pos={110,145},size={50, 20},frame=0
-	SetVariable setlu_0 pos={10,160},size={50,30},title=" ",limits={0.1,300,0},value=lu_0, proc = set_lu_0
-	SetVariable setlu_1 pos={60,160},size={50,30},title=" ",limits={0.1,300,0},value=lu_1, proc = set_lu_1
-	SetVariable setlu_pnt pos={110,160},size={50,30},title=" ",limits={2,10001,0},value=lu_pnt, proc = set_lu_pnt
-	TitleBox tit_K_range,title="K parameter",pos={10,185},size={100, 20},frame=0
-	TitleBox tit_K_0,title="Initial:",pos={10,200},size={50, 20},frame=0
-	TitleBox tit_K_1,title="End:",pos={60,200},size={50, 20},frame=0
-	TitleBox tit_K_p,title="# points:",pos={110,200},size={50, 20},frame=0
-	SetVariable setK_0 pos={10,215},size={50,30},title=" ",limits={0.01,20,0},value=K_0, proc = set_K_0
-	SetVariable setK_1 pos={60,215},size={50,30},title=" ",limits={0.1,50,0},value=K_1, proc = set_K_1
-	SetVariable setK_pnt pos={110,215},size={50,30},title=" ",limits={2,10001,0},value=K_pnt, proc = set_K_pnt
-	
-	TitleBox tit_e,title="Emittance",pos={10,255},size={50, 20},frame=0
-	TitleBox tit_x,title="x",pos={100,255},size={50, 20},frame=0
-	TitleBox tit_y,title="y",pos={150,255},size={50, 20},frame=0
-	
-	SetVariable setE_x pos={10,275},size={100,30},title="(m rad):",limits={1E-15,1,0},value=emi_x,format="%.2e", proc = set_E_x
-	SetVariable setE_y pos={110,275},size={50,30},title=" ",limits={1E-15,1,0},value=emi_y,format="%.2e", proc = set_E_y
-	SetVariable setB_x pos={10,295},size={100,30},title="beta (m):",limits={0.1,1000,0},value=beta_x, proc = set_B_x
-	SetVariable setB_y pos={110,295},size={50,30},title=" ",limits={0.1,1000,0},value=beta_y, proc = set_B_y
-	
-	SetVariable setS_xr pos={10,315},size={100,30},title="s_r (um):",limits={0.1,1000,0},value=sigma_xr, proc = set_S_xr
-	SetVariable setS_yr pos={110,315},size={50,30},title=" ",limits={0.1,1000,0},value=sigma_yr, proc = set_S_yr
-	SetVariable setS_xd pos={10,335},size={100,30},title="s_d (urad):",limits={0.1,1000,0},value=sigma_xd, proc = set_S_xd
-	SetVariable setS_yd pos={110,335},size={50,30},title=" ",limits={0.1,1000,0},value=sigma_yd, proc = set_S_yd
-	
-	SetVariable setEsp pos={10,355},size={150,30},title="Energy spread:",limits={0.0000001,1,0},value=esp, proc = set_esp
-	SetVariable setCou pos={10,375},size={150,30},title="Coupling:",limits={0.0000001,1,0},value=coupling, proc = set_cou
-	
-	TitleBox tit_config,title="Config",pos={10,400},size={50, 20},frame=0
-	PopupMenu setPreset pos={10,420},size={150,30},title="Preset:",value=" ;SPS-II;SP8;SPS-I",proc=set_preset
-	PopupMenu setIDs pos={10,440},size={150,30},title="Preset:",value=" ;PPM32;PPM60;PPM62;HYB19;HYB20;HYB52;MMM10;MMM8;MMM6;MMM4",proc=set_IDset
-	SetVariable setPost pos={10,465},size={150,30},title="Post:",value=post, proc = set_post
-	CheckBox setOverlay pos={10,485},title="Plot overlay",side=1,value=overlay,proc = set_overlay
+	a = 1 + K^2 / 2
+	xx = n * K^2 / (4 * a)
+	return (n * K / a)^2 * (BesselJ((n - 1) / 2, xx) - BesselJ((n + 1) / 2, xx))^2
+End
 
-	TitleBox tit_mag_est,title="Magnetic field simulation",pos={200,10},size={100, 20},fsize=14,frame=0
-	PopupMenu setType pos={200,40},size={150,30},title="Magnet type:",value="PPM(a,b,c);HYB(a,b,c);HFe(a,b,c);HCo(a,b,c);CPM(a,b,c);CPH(a,b,c);SCM(a,b,c);SCK(Kim);Define(a,b,c);PPM(Br,M,h)",proc=set_Type_mag
-	TitleBox tit_T_a,title="a:",pos={200,60},size={50, 20},frame=0
-	TitleBox tit_T_b,title="b:",pos={250,60},size={50, 20},frame=0
-	TitleBox tit_T_c,title="c:",pos={300,60},size={50, 20},frame=0
-	SetVariable setT_a pos={200,75},size={50,30},title=" ",limits={-20,20,0},value=T_a, proc = set_T_a
-	SetVariable setT_b pos={250,75},size={50,30},title=" ",limits={-20,20,0},value=T_b, proc = set_T_b
-	SetVariable setT_c pos={300,75},size={50,30},title=" ",limits={-20,20,0},value=T_c, proc = set_T_c
-	TitleBox tit_Br,title="Br (T):",pos={200,95},size={50, 20},frame=0
-	TitleBox tit_M,title="M:",pos={250,95},size={50, 20},frame=0
-	TitleBox tit_h,title="h/lu:",pos={300,95},size={50, 20},frame=0
-	SetVariable setBr pos={200,110},size={50,30},title=" ",limits={0,10,0},value=Br, proc = set_Br
-	SetVariable setM pos={250,110},size={50,30},title=" ",limits={1,10,0},value=M, proc = set_M
-	SetVariable seth_lu_r pos={300,110},size={50,30},title=" ",limits={0.1,10,0},value=h_lu_r, proc = set_h_lu_r //PPM height/lambda_u
-	
-	TitleBox tit_gap_est,title="Gap range (mm)",pos={200,130},size={100, 20},frame=0
-	TitleBox tit_gap_0,title="Initial:",pos={200,145},size={50, 20},frame=0
-	TitleBox tit_gap_1,title="End:",pos={250,145},size={50, 20},frame=0
-	TitleBox tit_gap_p,title="# points:",pos={300,145},size={50, 20},frame=0
-	SetVariable setGap_0 pos={200,160},size={50,30},title=" ",limits={0.001,200,0},value=gap_0, proc = set_gap_0
-	SetVariable setGap_1 pos={250,160},size={50,30},title=" ",limits={0.001,200,0},value=gap_1, proc = set_gap_1
-	SetVariable setGap_pnt pos={300,160},size={50,30},title=" ",limits={2,10001,0},value=gap_pnt, proc = set_gap_pnt
-	
-	PopupMenu setMode pos={200,190},size={100,30},title="Mode:", value ="Linear(n>0,Kx=0,Ky);Helical(n=1,Kx=Ky)", proc = set_mode
-	
-	PopupMenu setDataType pos={200,210},size={150,30},title="Data:",value="PE (keV);F(K,n);Flux (ph/s/0.1%bw);AFD (ph/s/mrad2/0.1%bw);Beam size (um);Divergence (urad);CF x;CF y;Coherent fraction;Brilliance;Total power (kW);Angular PD (kW/mrad2);Eff. AFD;Eff. br1;Eff. br2 (details in code);Eff. flux",proc=set_data_type
-	PopupMenu setPlotType pos={200,230},size={150,30},title="Plot:",value="Contour;Image",proc=set_plot_type
-	PopupMenu setColorType pos={200,250},size={150,30},mode=3,value="*COLORTABLEPOPNONAMES*",proc=set_color_type
-	CheckBox setColorRev pos={200,270},title="Rev. color:",side=1,value=crev,proc=set_color_rev
-	CheckBox setGapPlot pos={275,270},title="Gap plot:",side=1,value=gplot,proc=set_gap_plot
-	PopupMenu setPlotGap pos={200,290},size={150,30},title="Gap vs period:",value="Gap/lu;Field (T);K",proc=set_plot_gap
-	
-	//TitleBox tit_plotOther,title="Others:",pos={200,305},size={50,20},frame=0
-	PopupMenu setPlotOther pos={200,315},size={150,30},title="Others:",value="Phase error;Flux(n),eV;AFD,eV;Bri,eV;F(K,n),K;F(K,n),eV;Q(K,n),K;G(K);Size (um);Div. (urad);CF x;CF y;CF;eff bri,eV;eff flux,eV",proc=set_plot_other
-	CheckBox setBMPlot pos={325,315},title="B/W",side=1,value=xplot,proc=set_BM_plot
-	//TitleBox tit_lu,title="Period:",variable=lu_str,pos={200,330},size={50, 20},frame=0
-	//TitleBox tit_K,title="max K:",variable=K_str,pos={200,350},size={50, 20},frame=0
-	SetVariable setluscale pos={200,335},size={90,30},title="Period:",limits={1,100,0.1},value=lu_t, proc = set_lu_scale
-	Slider/Z luscale, pos={290,335},size={70,10},vert=0,ticks=0,side=1,value=lu_t,variable=lu_t,limits={1,100,0.1}, proc=luscaleproc,fColor=(0,1000,0)
-	SetVariable setKscale pos={200,355},size={90,30},title="max K:",limits={0.1,100,0.1},value=K_t, proc = set_K_scale
-	Slider/Z Kscale, pos={290,355},size={70,10},vert=0,ticks=0,side=1,value=K_t,variable=K_t,limits={0.1,5,0.1}, proc=Kscaleproc,fColor=(0,1000,0)
-	SetVariable setpherr pos={200,375},size={150,30},title="Phase error (deg):",limits={0,10,1},value=ph_err, proc = set_ph_err
-	
-	PopupMenu setPlotWigg pos={200,400},size={150,30},title="Wiggler",value="Flux < Pmax;AFD < Pmax;AFD at L in W;AFD at L in U;Flux at L in U;eff F at L in U",proc=set_plot_wigg
-	PopupMenu setAddWigg pos={200,420},size={150,30},title="Addtional",value="Angle,mrad;Harmonic #;K;# periods;P,kW/m;P,kW/ID;Total length,m",proc=set_add_wigg
-	SetVariable setpewigg pos={200,440},size={150,30},title="Photon energy (keV):",limits={0.01,200,1},value=pe_wigg, proc = set_pe_wigg
-	SetVariable setmaxpw pos={200,460},size={150,30},title="Power max (kW):",limits={0.01,200,1},value=max_power, proc = set_max_power
-	
-	TitleBox tit_fld_est,title="Field range (T)",pos={200,480},size={100, 20},frame=0
-	CheckBox setImgPlot pos={300,480},title="Img:",side=1,value=iplot,proc=set_img_plot
-	TitleBox tit_fld_0,title="Initial:",pos={200,495},size={50, 20},frame=0
-	TitleBox tit_fld_1,title="End:",pos={250,495},size={50, 20},frame=0
-	TitleBox tit_fld_p,title="# points:",pos={300,495},size={50, 20},frame=0
-	SetVariable setfld_0 pos={200,510},size={50,30},title=" ",limits={0.1,10,1},value=fld_0, proc = set_fld_0
-	SetVariable setfld_1 pos={250,510},size={50,30},title=" ",limits={0.1,10,1},value=fld_1, proc = set_fld_1
-	SetVariable setfld_pnt pos={300,510},size={50,30},title=" ",limits={2,10001,1},value=fld_pnt, proc = set_fld_pnt
+Function U4_Qn(K, n, pol)					// central-cone flux function Q_n(K)
+	Variable K, n, pol
+	return U4_KFac(K, pol) * U4_Fn(K, n, pol) / n
+End
 
+Function U4_GK(K)							// angular power density function G(K)
+	Variable K
+	return K * (K^6 + 24 / 7 * K^4 + 4 * K^2 + 16 / 7) / (1 + K^2)^3.5
+End
+
+Function U4_Nper(L, lu)					// number of full periods
+	Variable L, lu
+	return floor(L * 1e3 / lu + 1e-9)
+End
+
+Function U4_Flux(Np, K, n, I, pol)			// flux in central cone (ph/s/0.1%bw); Np = number of periods
+	Variable Np, K, n, I, pol
+	return U4_CFLUX * Np * U4_Qn(K, n, pol) * I
+End
+
+Function U4_AFD(Np, E, I, K, n, pol)		// on-axis angular flux density (ph/s/mrad^2/0.1%bw)
+	Variable Np, E, I, K, n, pol
+	return U4_CAFD * Np^2 * E^2 * I * U4_Fn(K, n, pol)
+End
+
+Function U4_Ptot(E, B, L, I, pol)			// total power (kW)
+	Variable E, B, L, I, pol
+	return (pol == 1 ? 2 : 1) * U4_CPTOT * E^2 * B^2 * L * I
+End
+
+Function U4_PD(E, B, N, I, K, lu, pol)		// on-axis power density (kW/mrad^2)
+	Variable E, B, N, I, K, lu, pol
+	Variable e1
+	if (pol == 1)		// only the fundamental reaches the axis; its line width is 1/N
+		e1 = U4_Eph(lu, K, 1, E, 1) * 1e3 * U4_ECH
+		return U4_AFD(N, E, I, K, 1, 1) * 1e3 / N * e1 * 1e-3
+	endif
+	return U4_CPD * B * E^4 * I * N * U4_GK(K) * 1e-3
+End
+
+Function U4_Qa(xx)							// Tanaka-Kitamura energy-spread function, Qa(0) = 1
+	Variable xx
+	xx = abs(xx)
+	if (xx < 1e-3)
+		return 1 + xx^2 / 6
+	endif
+	return sqrt(2 * xx^2 / (-1 + exp(-2 * xx^2) + sqrt(2 * pi) * xx * erf(sqrt(2) * xx)))
+End
+
+Function U4_Qs(xx)							// Tanaka-Kitamura size function, Qs(0) = 2
+	Variable xx
+	return 2 * U4_Qa(xx / 4)^(2 / 3)
+End
+
+// natural photon size (m) and divergence (rad); model 0 = Kim (+TK spread), 1 = Tanaka-Kitamura
+Function U4_SigR(lam, L, n, Np, sigE, model)
+	Variable lam, L, n, Np, sigE, model
+	Variable eps = 2 * pi * n * Np * sigE
+	Variable s0 = sqrt(2 * lam * L) / (4 * pi)
+	return model == 1 ? s0 * U4_Qs(eps) : s0 * U4_Qs(eps) / 2
+End
+
+Function U4_SigRp(lam, L, n, Np, sigE)
+	Variable lam, L, n, Np, sigE
+	return sqrt(lam / (2 * L)) * U4_Qa(2 * pi * n * Np * sigE)
+End
+
+Function U4_SigE(emit, bet, eta, sigE)	// electron rms size (m); bet = beta function
+	Variable emit, bet, eta, sigE
+	return sqrt(emit * bet + (eta * sigE)^2)
+End
+
+Function U4_SigEp(emit, bet)				// electron rms divergence (rad)
+	Variable emit, bet
+	return sqrt(emit / bet)
+End
+
+Function U4_PhErr(n, degRMS)				// intensity reduction by rms phase error
+	Variable n, degRMS
+	return exp(-(n * degRMS * pi / 180)^2)
+End
+
+Function U4_Ec(E, B)						// critical energy (keV)
+	Variable E, B
+	return U4_CEC * E^2 * B
+End
+
+Function U4_EstBMField(E)					// empirical BM field from ring energy (Lightsources2018 fit)
+	Variable E
+	Variable C = 205.687 * exp(-0.0056 * (E - 0.204)^2 + 0.31 * (E - 0.204)) - 196.846
+	return 3.33564 * E / (C / (2 * pi * 4.5))
+End
+
+Function U4_K53(tt)						// integrand for G1
+	Variable tt
+	return BesselK(5 / 3, tt)
+End
+
+Function U4_BuildK53Table()				// ln(y) -> ln(int_y^inf K5/3), 4000 points, 1e-7 < y < 80
+	DFREF saveDF = GetDataFolderDFR()
+	U4_InitFolders()
+	SetDataFolder $ksPkg
+	Variable npt = 4000, i
+	Make/O/D/N=(npt) K53_lny, K53_lnI
+	K53_lny = ln(1e-7) + (ln(80) - ln(1e-7)) * p / (npt - 1)
+	Variable acc = sqrt(pi / (2 * 80)) * exp(-80) * (1 + 55 / (72 * 80))
+	K53_lnI[npt - 1] = ln(acc)
+	for (i = npt - 2; i >= 0; i -= 1)
+		acc += Integrate1D(U4_K53, exp(K53_lny[i]), exp(K53_lny[i + 1]), 2)
+		K53_lnI[i] = ln(acc)
+	endfor
 	SetDataFolder saveDF
 End
 
-Function/S targetName(varNum)
-	Variable varNum
-	string wn, data, unit
-	
-	Controlinfo/W=panelun setDataType
-	if (V_Value == 1)	// photon energy (keV)
-		wn = "K_lu_en"
-		data = "Photon energy"
-		unit = "keV"
-	elseif (V_Value == 2)	// F(K,n)
-		wn = "K_lu_fk"
-		data = "F(K,n)"
-		unit = ""
-	elseif (V_Value == 3)	// Flux in the central cone (ph/s/0.1%bw); zero emittance or energy spread
-		wn = "K_lu_fl"
-		data = "Flux in the central cone"
-		unit = "ph/s/0.1%bw"
-	elseif (V_Value == 4)	// Angular flux density (ph/s/mrad2/0.1%bw); zero emittance or energy spread
-		wn = "K_lu_af"
-		data = "Angular flux density"
-		unit = "ph/s/mrad\S2\M/0.1%bw"
-	elseif (V_Value == 5)	// Beam size (um); zero emittance or energy spread
-		wn = "K_lu_sr"
-		data = "Beam size"
-		unit = "um"
-	elseif (V_Value == 6)	// Beam divergence (umrad); zero emittance or energy spread
-		wn = "K_lu_sd"
-		data = "Beam divergence"
-		unit = "umrad"
-	elseif (V_Value == 7)	// Coherent fraction in x
-		wn = "K_lu_cx"
-		data = "Coherent fraction in x"
-		unit = ""
-	elseif (V_Value == 8)	// Coherent fraction in y
-		wn = "K_lu_cy"
-		data = "Coherent fraction in y"
-		unit = ""
-	elseif (V_Value == 9)	// Coherent fraction
-		wn = "K_lu_cf"
-		data = "Coherent fraction"
-		unit = "keV"
-	elseif (V_Value == 10)	// Brilliance (ph/s/mm2/mrad2/0.1%bw); zero emittance or energy spread
-		wn = "K_lu_br"
-		data = "Brilliance"
-		unit = "ph/s/mm\S2\M/mrad\S2\M/0.1%bw"
-	elseif (V_Value == 11)	// Total power (kW); zero emittance or energy spread
-		wn = "K_lu_tp"
-		data = "Total power"
-		unit = "kW"
-	elseif (V_Value == 12)	// Angular power density (kW/mrad2); zero emittance or energy spread
-		wn = "K_lu_ap"
-		data = "Angular power density"
-		unit = "kW/mrad2"
-	elseif (V_Value == 13)	// Effective angular flux density
-		wn = "K_lu_eaf"
-		data = "Effective angular flux density"
-		unit = "ph/s/mm\S2\M/mrad\S2\M/0.1%bw"
-	elseif (V_Value == 14)	// Effective brilliance 1 (sigma_r,d and beam size,divergence)
-		wn = "K_lu_ebr1"
-		data = "Effective brilliance (sigma_r,d and beam size,divergence)"
-		unit = "ph/s/mm\S2\M/mrad\S2\M/0.1%bw"
-	elseif (V_Value == 15)	// Effective brilliance 2 (Emittance, beta, energy spread, and phase error)
-		wn = "K_lu_ebr2"
-		data = "Effective brilliance 2 (Emittance, beta and energy spread, phase error)"
-		unit = "ph/s/mm\S2\M/mrad\S2\M/0.1%bw"
-	elseif (V_Value == 16)	// Effective brilliance 2 (Emittance, beta, energy spread, and phase error)
-		wn = "K_lu_efl"
-		data = "Effective flux from eff bri 2 (Emittance, beta and energy spread, phase error)"
-		unit = "ph/s/0.1%bw"
+Function U4_IntK53(yy)						// int_y^inf K5/3(t) dt
+	Variable yy
+	if (!WaveExists($(ksPkg + ":K53_lnI")))
+		U4_BuildK53Table()
 	endif
-	
-	if (varNum == 1)
-		return wn
-	elseif (varNum == 2)
-		return data
-	elseif (varNum == 3)
-		return unit
+	WAVE ly = $(ksPkg + ":K53_lny")
+	WAVE li = $(ksPkg + ":K53_lnI")
+	if (yy > 80)
+		return sqrt(pi / (2 * yy)) * exp(-yy) * (1 + 55 / (72 * yy))
 	endif
-end
+	return exp(interp(ln(max(yy, 1e-7)), ly, li))
+End
 
-Function B_un_plot()
-	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt
-	NVAR lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_pnt = root:un:lu_pnt, K_0 = root:un:K_0, K_1 = root:un:K_1, K_pnt = root:un:K_pnt
-	NVAR crev = root:un:crev, gplot = root:un:gplot, E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length, n_har = root:un:n_har
-	
-	String wn = targetName(1), plot_type, color_type, w_tmp, gapstr, str_tag, str_tag_list, gap_list, gap_wave
-	Variable i = 0, d_gap = (gap_1 - gap_0)/(gap_pnt-1), gap_plot, color_rev, plot_tran
-	Variable lu = lu_1-(lu_1-lu_0)/10	// Tag position of gap (mm)
-	
-	Controlinfo/W=panelun setPlotType
-	if (V_Value == 1)
-		plot_type = "c"
-		plot_tran = 0
-	else
-		plot_type = "i"
-		plot_tran = 1
+Function U4_G1(yy)							// G1(y) = y int_y^inf K5/3
+	Variable yy
+	return yy * U4_IntK53(yy)
+End
+
+Function U4_H2(yy)							// H2(y) = y^2 K2/3(y/2)^2
+	Variable yy
+	return yy^2 * BesselK(2 / 3, yy / 2)^2
+End
+
+Function U4_BMFlux(E, I, B, eph)			// BM flux per mrad (ph/s/mrad/0.1%bw)
+	Variable E, I, B, eph
+	return U4_CBMF * E * I * U4_G1(eph / U4_Ec(E, B))
+End
+
+Function U4_BMAFD(E, I, B, eph)			// BM on-axis AFD (ph/s/mrad^2/0.1%bw)
+	Variable E, I, B, eph
+	return U4_CBMA * E^2 * I * U4_H2(eph / U4_Ec(E, B))
+End
+
+Function U4_FanAngle(K, E)					// full horizontal fan angle (mrad)
+	Variable K, E
+	return 2 * sqrt(1 + K^2) / U4_Gamma(E) * 1e3
+End
+
+// magnet field model: mtype 1..7 exponential presets, 8 custom (a,b,c), 9 Halbach, 10 SCU Kim
+Function U4_FieldModel(mtype, gap, lu, a, b, c, Br, Mb, hr, fill, glmin, glmax)
+	Variable mtype, gap, lu, a, b, c, Br, Mb, hr, fill, glmin, glmax
+	Variable gl = gap / lu
+	if (!(gl > glmin && gl < glmax))
+		return NaN
 	endif
-	
-	String topGraphName = "Un_plot_" + plot_type + "_" + wn
-	
-	Controlinfo/W=panelun setGapPlot
-	gap_plot = V_Value
-	
-	Controlinfo/W=panelun setColorRev
-	color_rev = V_Value
-	
-	Controlinfo/W=panelun setColorType
-	color_type = S_Value
-	
-	DoWindow $topGraphName
-	if (V_flag == 1)
-		DoWindow/F $topGraphName
-		if (stringmatch(plot_type,"c")==1)
-			ModifyContour/W=$topGraphName $wn ctabLines={*,*,$color_type,color_rev}
+	if (mtype == 9)
+		return 2 * Br * sin(fill * pi / Mb) / (pi / Mb) * (1 - exp(-2 * pi * hr)) * exp(-pi * gl)
+	elseif (mtype == 10)
+		return (0.28052 + 0.05798 * lu - 0.0009 * lu^2 + 5.1e-6 * lu^3) * exp(-pi * (gl - 0.5))
+	endif
+	return a * exp(gl * (b + c * gl))
+End
+
+Function U4_GapModel(mtype, Bpk, lu, a, b, c, Br, Mb, hr, fill)	// inverse: gap (mm) for field B
+	Variable mtype, Bpk, lu, a, b, c, Br, Mb, hr, fill
+	Variable u, r
+	if (mtype == 9)
+		u = -ln(Bpk / (2 * Br * sin(fill * pi / Mb) / (pi / Mb) * (1 - exp(-2 * pi * hr)))) / pi
+	elseif (mtype == 10)
+		u = 0.5 - ln(Bpk / (0.28052 + 0.05798 * lu - 0.0009 * lu^2 + 5.1e-6 * lu^3)) / pi
+	else
+		r = ln(Bpk / a)
+		if (abs(c) < 1e-12)
+			u = r / b
 		else
-			ModifyImage/W=$topGraphName $wn ctab= {*,*,$color_type,color_rev}
-		endif
-		
-		SetAxis/W=$topGraphName left K_0, K_1
-		SetAxis/W=$topGraphName bottom lu_0, lu_1
-		TextBox/W=$topGraphName/C/N=$topGraphName/F=0/A=LT targetName(2)+" ("+targetName(3)+")\r"+num2str(E_e)+" GeV, "+num2str(I_e*1000)+" mA, "+num2str(u_length/1000)+" m, "+"har. "+num2str(n_har)
-			
-		String w_list = TraceNameList(topGraphName, ";", 1), w_temp
-		
-		if (gap_plot==1)
-			if (ItemsInList(w_list) <= 1)
-				i = 0
-				Do
-					gapstr = num2str(gap_0+d_gap*i)
-					AppendToGraph/W=$topGraphName $"Gap_lu_K_gap" + gapstr
-					ModifyGraph/W=$topGraphName lsize($"Gap_lu_K_gap" + gapstr)=1.5
-					ModifyGraph/W=$topGraphName rgb($"Gap_lu_K_gap" + gapstr)=(1,16019,65535)
-					ModifyGraph/W=$topGraphName grid=1,tick(left)=3,tick(bottom)=2,minor=1,gridStyle=3,gridRGB=(48059,48059,48059)
-					if (plot_tran == 0)
-						Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$topGraphName/X=1/y=1 $"Gap_lu_K_gap" + gapstr, lu, gapstr+" mm"
-					else
-						Tag/A=RT/B=1/F=0/I=0/L=0/Z=0/W=$topGraphName/X=1/y=1 $"Gap_lu_K_gap" + gapstr, lu, gapstr+" mm"
-					endif
-					setcolor()
-					i = i + 1
-				while(i < gap_pnt)
-				
-				i =0
-				gap_list = WaveList("Gap_lu_K_gap*", ";", "DIMS:1")
-				print ItemsInList(gap_list, ";")
-				Do
-					gap_wave = StringFromList(i, gap_list, ";")
-					KillWaves/Z $gap_wave
-					i = i + 1
-				while(i < ItemsInList(gap_list, ";"))
-			else
-				i=0
-				Do
-					w_tmp = StringFromList(i, w_list, ";")
-					RemoveFromGraph/W=$topGraphName $w_tmp
-					i = i + 1
-				while(i < ItemsInList(w_list))
-				i=0
-				Do
-					gapstr = num2str(gap_0+d_gap*i)
-					AppendToGraph/W=$topGraphName $"Gap_lu_K_gap" + gapstr
-					ModifyGraph/W=$topGraphName lsize($"Gap_lu_K_gap" + gapstr)=1.5
-					ModifyGraph/W=$topGraphName rgb($"Gap_lu_K_gap" + gapstr)=(1,16019,65535)
-					ModifyGraph/W=$topGraphName grid=1,tick(left)=3,tick(bottom)=2,minor=1,gridStyle=3,gridRGB=(48059,48059,48059)
-					if (plot_tran == 0)
-						Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$topGraphName/X=1/y=1 $"Gap_lu_K_gap" + gapstr, lu, gapstr+" mm"
-					else
-						Tag/A=RT/B=1/F=0/I=0/L=0/Z=0/W=$topGraphName/X=1/y=1 $"Gap_lu_K_gap" + gapstr, lu, gapstr+" mm"
-					endif
-					setcolor()
-					i = i + 1
-				while(i < gap_pnt)
-				
-				i =0
-				gap_list = WaveList("Gap_lu_K_gap*", ";", "DIMS:1")
-				print ItemsInList(gap_list, ";")
-				Do
-					gap_wave = StringFromList(i, gap_list, ";")
-					KillWaves/Z $gap_wave
-					i = i + 1
-				while(i < ItemsInList(gap_list, ";"))
-			endif
-		else
-			if (ItemsInList(w_list) > 1)
-				i=0
-				Do
-					w_tmp = StringFromList(i, w_list, ";")
-					RemoveFromGraph/W=$topGraphName $w_tmp
-					i = i + 1
-				while(i < ItemsInList(w_list))
-			endif
-		endif
-	else
-		Display/N=$topGraphName/W=(winpos, 10, winpos+w_width/winsize, 10+w_height/winsize)
-		
-		if (stringmatch(plot_type,"c")==1)
-			AppendMatrixContour/W=$topGraphName $wn
-			ModifyContour/W=$topGraphName $wn ctabLines={*,*,$color_type,color_rev}
-			ModifyContour/W=$topGraphName $wn autoLevels={*,*,10}
-			
-			if (stringmatch(wn,"K_lu_en")==1)	// Se K edge for Se-MAD
-				ModifyContour/W=$topGraphName $wn moreLevels=0,moreLevels={12.4}
-				ModifyGraph/W=$topGraphName lsize($wn+"=12.4")=2,rgb($wn+"=12.4")=(65535,0,0)
-			endif
-		else
-			AppendImage/W=$topGraphName $wn
-			ModifyImage/W=$topGraphName $wn ctab= {*,*,$color_type,color_rev}
-			//Showinfo/W=$"Un_plot_" + plot_type + "_" + wn
-		endif
-		
-		Label/W=$topGraphName left "K"
-		SetAxis/W=$topGraphName left K_0, K_1
-		SetAxis/W=$topGraphName bottom lu_0, lu_1
-		ModifyGraph/W=$topGraphName mirror=2
-		ModifyGraph/W=$topGraphName grid=1,tick(left)=3,tick(bottom)=2,minor=1,gridStyle=3,gridRGB=(48059,48059,48059)
-		TextBox/W=$topGraphName/C/N=$topGraphName/F=0/A=LT targetName(2)+" ("+targetName(3)+")\r"+num2str(E_e)+" GeV, "+num2str(I_e*1000)+" mA, "+num2str(u_length/1000)+" m, "+"har. "+num2str(n_har)
-		
-		if (gap_plot==1)
-			i=0
-			Do
-				gapstr = num2str(gap_0+d_gap*i)
-				AppendToGraph/W=$topGraphName $"Gap_lu_K_gap" + gapstr
-				ModifyGraph/W=$topGraphName lsize($"Gap_lu_K_gap" + gapstr)=1.5
-				ModifyGraph/W=$topGraphName rgb($"Gap_lu_K_gap" + gapstr)=(1,16019,65535)
-				if (plot_tran == 0)
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$topGraphName/X=1/y=1 $"Gap_lu_K_gap" + gapstr, lu, gapstr+" mm"
-				else
-					Tag/A=RT/B=1/F=0/I=0/L=0/Z=0/W=$topGraphName/X=1/y=1 $"Gap_lu_K_gap" + gapstr, lu, gapstr+" mm"
-				endif
-				setcolor()
-				i = i + 1
-			while(i < gap_pnt)
-			
-			i =0
-			gap_list = WaveList("Gap_lu_K_gap*", ";", "DIMS:1")
-			print ItemsInList(gap_list, ";")
-			Do
-				gap_wave = StringFromList(i, gap_list, ";")
-				KillWaves/Z $gap_wave
-				i = i + 1
-			while(i < ItemsInList(gap_list, ";"))
+			u = (-b - sqrt(b^2 + 4 * c * r)) / (2 * c)
 		endif
 	endif
-	DoWindow/F panelun
+	return u * lu
 End
 
-Function Gap_lu_plot() // Gap vs lambda_u for gap/lu, field, K in contour plot
-	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height
-	NVAR lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, gap_0 = root:un:gap_0, gap_1 = root:un:gap_1
-	//String topGraphName = WinName(0, 1), list = ContourNameList(topGraphName, ";"), wn = StringFromList(0, list, ";")
-	String wn, strAno
-	
-	Controlinfo/W=panelun setPlotGap
-	print V_Value
-	if (V_Value == 1)
-		wn = "Gap_lu"
-		strAno = "Gap/period"
-	elseif (V_Value == 2)
-		wn = "Gap_lu_field_gap"
-		strAno = "Field (T)"
-	elseif (V_Value == 3)
-		wn = "Gap_lu_K_gap"
-		strAno = "K"
-	endif
-	
-	DoWindow $"Un_plot_c_" + wn
-	if (V_flag == 1)
-		DoWindow/K $"Un_plot_c_" + wn
-	endif
-	
-	Display/N=$"Un_plot_c_" + wn/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
-	AppendMatrixContour/W=$"Un_plot_c_" + wn $wn
-	SetAxis/W=$"Un_plot_c_" + wn left gap_0, gap_1
-	SetAxis/W=$"Un_plot_c_" + wn bottom lu_0, lu_1
-	ModifyContour/W=$"Un_plot_c_" + wn $wn autoLevels={*,*,21}
-	ModifyGraph/W=$"Un_plot_c_" + wn grid=1,tick=2,minor=1,mirror=2,gridStyle=3,gridRGB=(48059,48059,48059)
-	TextBox/W=$"Un_plot_c_" + wn/C/N=$"Un_plot_c_" + wn/F=0/A=LT strAno
-	DoWindow/F panelun
-end
-
-Function Other_plots()
-	NVAR lu_t = root:un:lu_t, K_t = root:un:K_t
-	Controlinfo/W=panelun setPlotOther
-	if (V_Value == 1)
-		phaseError()
-	elseif (V_Value > 1)
-		calc_1d(lu_t,K_t)
-		calc_1d_plot()
-	endif
-	DoWindow/F panelun
+// all quantities at (lu, K, n) for the beam in s
+Function U4_UndPoint(s, lu, K, n, r)
+	STRUCT U4Par &s
+	Variable lu, K, n
+	STRUCT U4Res &r
+	Variable lam, R_ph, srp0, sex, sexp, sey, seyp
+	r.N = U4_Nper(s.L_id, lu)
+	lam = U4_Lambda(lu, K, n, s.E_e, s.pol)
+	r.eph = U4_HC / lam * 1e-3
+	r.B = U4_BfromK(K, lu)
+	r.Fn = U4_Fn(K, n, s.pol)
+	r.Qn = U4_Qn(K, n, s.pol)
+	r.flux = U4_Flux(r.N, K, n, s.I_e, s.pol)
+	r.afd = U4_AFD(r.N, s.E_e, s.I_e, K, n, s.pol)
+	R_ph = U4_PhErr(n, s.ph_err)
+	r.flux_eff = r.flux * R_ph
+	r.sr = U4_SigR(lam, s.L_id, n, r.N, s.sig_E, s.ph_model)
+	r.srp = U4_SigRp(lam, s.L_id, n, r.N, s.sig_E)
+	srp0 = U4_SigRp(lam, s.L_id, n, r.N, 0)
+	sex = U4_SigE(s.emit_x, s.beta_x, s.eta_x, s.sig_E)
+	sexp = U4_SigEp(s.emit_x, s.beta_x)
+	sey = U4_SigE(s.emit_y, s.beta_y, 0, s.sig_E)
+	seyp = U4_SigEp(s.emit_y, s.beta_y)
+	r.Sx = sqrt(r.sr^2 + sex^2)
+	r.Sy = sqrt(r.sr^2 + sey^2)
+	r.Sxp = sqrt(r.srp^2 + sexp^2)
+	r.Syp = sqrt(r.srp^2 + seyp^2)
+	r.brill = r.flux_eff / (4 * pi^2 * r.Sx * r.Sxp * r.Sy * r.Syp * 1e12)
+	r.afd_eff = r.afd * R_ph * srp0^2 / (r.Sxp * r.Syp)
+	r.cf_x = lam / (4 * pi) / (r.Sx * r.Sxp)		// coherent fraction: (lam/4pi) / (Sigma Sigma')
+	r.cf_y = lam / (4 * pi) / (r.Sy * r.Syp)
+	r.cf = r.cf_x * r.cf_y
+	r.coh_flux = r.flux_eff * r.cf
+	r.ptot = U4_Ptot(s.E_e, r.B, s.L_id, s.I_e, s.pol)
+	r.pd = U4_PD(s.E_e, r.B, r.N, s.I_e, K, lu, s.pol)
+	// sizes in um, divergences in urad
+	r.sr *= 1e6
+	r.srp *= 1e6
+	r.Sx *= 1e6
+	r.Sy *= 1e6
+	r.Sxp *= 1e6
+	r.Syp *= 1e6
 End
 
-Function K_lu_energy()
-	NVAR E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length, n_har = root:un:n_har, emi_x = root:un:emi_x, emi_y = root:un:emi_y, beta_x = root:un:beta_x, beta_y = root:un:beta_y , esp = root:un:esp
-	NVAR lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_t = root:un:lu_t, lu_pnt = root:un:lu_pnt, K_0 = root:un:K_0, K_1 = root:un:K_1, K_t = root:un:K_t, K_pnt = root:un:K_pnt
-	NVAR sigma_xr = root:un:sigma_xr, sigma_yr = root:un:sigma_yr, sigma_xd = root:un:sigma_xd, sigma_yd = root:un:sigma_yd, ph_err = root:un:ph_err
-	String savedDF = GetDataFolder(1), wn = targetName(1), plot_type
-	
-	Controlinfo/W=panelun setPlotType
-	if (V_Value == 1)
-		plot_type = "c"
-	else
-		plot_type = "i"
-	endif
-	
-	String topGraphName = "Un_plot_" + plot_type + "_" + wn
-	Variable i = 0, j = 0, d_lu = (lu_1 - lu_0)/(lu_pnt-1), d_K = (K_1 - K_0)/(K_pnt-1)
-	Variable lu, K, N, hc = 1.2398*10^-6, gg=E_e/0.000511, eta_x, eta_y, mode
-	
-	Controlinfo/W=panelun setMode	// linear or helical (APPLE-II)
-	mode = V_Value
-	//printf num2str(V_Value)
-	Make/D/N=(lu_pnt,K_pnt)/O K_lu_la, K_lu_en, K_lu_bt, K_lu_fk, K_lu_fl, K_lu_af, K_lu_sr, K_lu_sd, K_lu_cx, K_lu_cy, K_lu_cf, K_lu_br, K_lu_tp, K_lu_ap, K_lu_eaf, K_lu_ebr1, K_lu_ebr2, emi_r, K_lu_efl
-	
-	Do 
-		j = 0
-		lu = lu_0+d_lu*i
-		Do
-			K = K_0 + d_K*j
-			N = floor(u_length/lu)
-			if (mode == 1)
-				K_lu_la[i][j] = ((lu*10^-3/(2*gg^2))*(1+K^2/2)/n_har) // wavelength (m)
-			elseif (mode == 2)
-				K_lu_la[i][j] = ((lu*10^-3/(2*gg^2))*(1+K^2)) // https://www.cockcroft.ac.uk/wp-content/uploads/2014/12/CLarke-Lecture-3.pdf
-			endif
-			K_lu_en[i][j] = ((10^-3)*(hc))/K_lu_la[i][j] // keV
-			K_lu_bt[i][j] = K/(0.0934*lu) 	// Magnetic field (T)
-			K_lu_fk[i][j] = ((n_har*K)^2/((1+K^2/2)^2))*(BESSELJ((n_har-1)/2,n_har*K^2/(4*(1+K^2/2)))-BESSELJ((n_har+1)/2,n_har*K^2/(4*(1+K^2/2))))^2
-			if (mode == 1)
-				K_lu_fl[i][j] = 1.431*10^14*N*(1+K^2/2)*(K_lu_fk[i][j]/n_har)*I_e // it depends on fk formula
-				K_lu_af[i][j] = 1.7441*10^14*N^2*E_e^2*I_e*K_lu_fk[i][j] 
-			elseif (mode == 2)
-				K_lu_fl[i][j] = 2.86*10^14*N*I_e*K^2/(1+K^2)
-				K_lu_af[i][j] = 3.49*10^14*N^2*E_e^2*I_e*(K/(1+K^2))^2
-			endif
-			
-			K_lu_sr[i][j] = 10^6*SQRT(2*(u_length/1000)*K_lu_la[i][j])/(4*pi)
-			K_lu_sd[i][j] = 10^6*SQRT(K_lu_la[i][j]/(2*(u_length/1000)))
-			K_lu_cx[i][j] = (K_lu_sr[i][j]*K_lu_sd[i][j])/(SQRT(sigma_xr^2+K_lu_sr[i][j]^2)*SQRT(sigma_xd^2+K_lu_sd[i][j]^2)) // horizontal
-			K_lu_cy[i][j] = (K_lu_sr[i][j]*K_lu_sd[i][j])/(SQRT(sigma_yr^2+K_lu_sr[i][j]^2)*SQRT(sigma_yd^2+K_lu_sd[i][j]^2)) // vertical
-			K_lu_cf[i][j] = K_lu_cx[i][j]*K_lu_cy[i][j]
-			//K_lu_cf[i][j] = (K_lu_sr[i][j]*K_lu_sd[i][j])^2/(SQRT(sigma_xr^2+K_lu_sr[i][j]^2)*SQRT(sigma_yr^2+K_lu_sr[i][j]^2)*SQRT(sigma_xd^2+K_lu_sd[i][j]^2)*SQRT(sigma_yd^2+K_lu_sd[i][j]^2))
-			K_lu_br[i][j] = K_lu_fl[i][j]/(4*pi^2*sigma_xr*sigma_yr*sigma_xd*sigma_yd)*10^12
-			//K_lu_ebr[i][j] = K_lu_fl[i][j]/(4*pi^2*SQRT(sigma_xr^2+K_lu_sr[i][j]^2)*SQRT(sigma_yr^2+K_lu_sr[i][j]^2)*SQRT(sigma_xd^2+K_lu_sd[i][j]^2)*SQRT(sigma_yd^2+K_lu_sd[i][j]^2))*10^12
-			if (mode == 1)
-				K_lu_tp[i][j] = 0.633*E_e^2*K_lu_bt[i][j]^2*I_e*u_length/1000
-				K_lu_ap[i][j] = 10.84*K_lu_bt[i][j]*(E_e^4)*I_e*N/1000
-			elseif (mode == 2)
-				K_lu_tp[i][j] = 1.2655*E_e^2*K_lu_bt[i][j]^2*I_e*u_length/1000
-				K_lu_ap[i][j] = 4.6257*K_lu_bt[i][j]^2*(E_e^4)*I_e*u_length/(1+K^2)^3/1000
-			endif
-			K_lu_eaf[i][j] = K_lu_af[i][j]*(K_lu_sd[i][j]^2/(SQRT(K_lu_sd[i][j]^2+sigma_xd^2)*SQRT(K_lu_sd[i][j]^2+sigma_yd^2)))
-			// used in SPECTRA
-			K_lu_ebr1[i][j] = K_lu_eaf[i][j]/(2*pi*SQRT(K_lu_sr[i][j]^2+sigma_xr^2)*SQRT(K_lu_sr[i][j]^2+sigma_yr^2))*10^6
-			// https://doi.org/10.1103/PhysRevAccelBeams.20.064801
-			emi_r[i][j] = K_lu_la[i][j]/(4*pi)
-			eta_x = 2*pi*beta_x/(u_length/1000)
-			eta_y = 2*pi*beta_y/(u_length/1000)
-			emi_x = sigma_xr*sigma_xd*10^-12
-			emi_y = sigma_yr*sigma_yd*10^-12
-			K_lu_ebr2[i][j] = K_lu_fl[i][j]/(4*pi^2*SQRT(emi_r[i][j]^2+emi_x^2+emi_r[i][j]*emi_x*(eta_x+eta_x^-1))*SQRT(emi_r[i][j]^2+emi_y^2+emi_r[i][j]*emi_y*(eta_y+eta_y^-1)))*10^-12 // m rad -> mm mrad
-			K_lu_ebr2[i][j] = K_lu_ebr2[i][j]/(sqrt(1+(5*n_har*N*esp)^2))	// energy spread effect
-			K_lu_ebr2[i][j] = K_lu_ebr2[i][j]*(exp(-(n_har*ph_err*pi/180)^2))	// energy spread effect
-			K_lu_efl[i][j] = K_lu_ebr2[i][j]*(4*pi^2*sigma_xr*sigma_yr*sigma_xd*sigma_yd)*10^-12
-			j = j + 1
-		while(j < K_pnt)
-		i = i + 1
-	while(i < lu_pnt)
-	
-	SetScale/I	x lu_0,lu_1,"Undulator period (mm)", K_lu_la, K_lu_en, K_lu_bt, K_lu_fk, K_lu_fl, K_lu_af, K_lu_sr, K_lu_sd, K_lu_cx, K_lu_cy, K_lu_cf, K_lu_br, K_lu_tp, K_lu_ap, K_lu_eaf, K_lu_ebr1, K_lu_ebr2, K_lu_efl
-	SetScale/I	y K_0,K_1,"K", K_lu_la, K_lu_en, K_lu_bt, K_lu_fk, K_lu_fl, K_lu_af, K_lu_sr, K_lu_sd, K_lu_cx, K_lu_cy, K_lu_cf, K_lu_br, K_lu_tp, K_lu_ap, K_lu_eaf, K_lu_ebr1, K_lu_ebr2, K_lu_efl
-	
-	SetDataFolder savedDF
-	//DoWindow/F panelun
-	DoWindow $topGraphName
-	if (V_flag == 1)
-		TextBox/W=$topGraphName/C/N=$topGraphName/F=0/A=LT targetName(2)+" ("+targetName(3)+")\r"+num2str(E_e)+" GeV, "+num2str(I_e*1000)+" mA, "+num2str(u_length/1000)+" m, "+"har. "+num2str(n_har)
-	endif
-	
-	//calc_1d(lu_t,K_t)
+Function U4_ResGet(r, key)					// pick one field of U4Res by key
+	STRUCT U4Res &r
+	String key
+	strswitch (key)
+		case "eph":
+			return r.eph
+		case "B":
+			return r.B
+		case "N":
+			return r.N
+		case "Fn":
+			return r.Fn
+		case "Qn":
+			return r.Qn
+		case "flux":
+			return r.flux
+		case "flux_eff":
+			return r.flux_eff
+		case "afd":
+			return r.afd
+		case "afd_eff":
+			return r.afd_eff
+		case "brill":
+			return r.brill
+		case "coh_flux":
+			return r.coh_flux
+		case "cf":
+			return r.cf
+		case "cf_x":
+			return r.cf_x
+		case "cf_y":
+			return r.cf_y
+		case "sr":
+			return r.sr
+		case "srp":
+			return r.srp
+		case "Sx":
+			return r.Sx
+		case "Sy":
+			return r.Sy
+		case "Sxp":
+			return r.Sxp
+		case "Syp":
+			return r.Syp
+		case "ptot":
+			return r.ptot
+		case "pd":
+			return r.pd
+	endswitch
+	return NaN
 End
 
-Function K_lu_energy_n()	// layer for 3D plot
-	NVAR E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length, n_har = root:un:n_har, emi_x = root:un:emi_x, emi_y = root:un:emi_y, beta_x = root:un:beta_x, beta_y = root:un:beta_y , esp = root:un:esp
-	NVAR lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_pnt = root:un:lu_pnt, K_0 = root:un:K_0, K_1 = root:un:K_1, K_pnt = root:un:K_pnt
-	NVAR sigma_xr = root:un:sigma_xr, sigma_yr = root:un:sigma_yr, sigma_xd = root:un:sigma_xd, sigma_yd = root:un:sigma_yd, ph_err = root:un:ph_err
-	
-	String savedDF = GetDataFolder(1)
-	Variable i = 0, j = 0, k = 0, d_lu = (lu_1 - lu_0)/(lu_pnt-1), d_K = (K_1 - K_0)/(K_pnt-1), gg=E_e/0.000511
-	Variable lu, Kp, hc = 1.2398*10^-6, n, n_pnt = (n_har+1)/2, Np, emi_r, eta_x, eta_y
-	
-	Make/D/N=(lu_pnt,K_pnt,n_pnt)/O K_lu_la, K_lu_en, K_lu_fk, K_lu_fl, K_lu_af, K_lu_sr, K_lu_sd, K_lu_cx, K_lu_cy, K_lu_cf, K_lu_br, K_lu_tp, K_lu_ap, K_lu_eaf, K_lu_ebr1, K_lu_ebr2
-	
-	i = 0
-	Do 
-		j = 0
-		lu = lu_0+d_lu*i
-		Do
-			k = 0
-			Do
-				n = k*2+1	// harmonic number
-				Kp = K_0 + d_K*j	// K parameter
-				Np = floor(u_length/lu)	// number of periods
-				K_lu_la[i][j][k] = ((lu*10^-3/(2*gg^2))*(1+Kp^2/2)/n) // m
-				K_lu_en[i][j][k] = ((10^-3)*(hc))/((lu*10^-3/(2*gg^2))*(1+Kp^2/2)/n)
-				K_lu_fk[i][j][k] = ((n*Kp)^2/((1+Kp^2/2)^2))*(BESSELJ((n-1)/2,n*Kp^2/(4*(1+Kp^2/2)))-BESSELJ((n+1)/2,n*Kp^2/(4*(1+Kp^2/2))))^2
-				K_lu_fl[i][j][k] = 1.431*10^14*Np*(1+Kp^2/2)*(K_lu_fk[i][j][k]/n)*I_e
-				K_lu_af[i][j][k] = 1.7441*10^14*Np^2*E_e^2*I_e*K_lu_fk[i][j][k] 
-				K_lu_sr[i][j][k] = 10^6*SQRT(2*(u_length/1000)*(hc/(1000*K_lu_en[i][j][k])))/(4*pi)
-				K_lu_sd[i][j][k] = SQRT((hc/(K_lu_en[i][j][k]*1000))/(2*(u_length/1000)))*10^6
-				K_lu_cx[i][j][k] = (K_lu_sr[i][j][k]*K_lu_sd[i][j][k])/(SQRT(sigma_xr^2+K_lu_sr[i][j][k]^2)*SQRT(sigma_xd^2+K_lu_sd[i][j][k]^2)) // horizontal
-				K_lu_cy[i][j][k] = (K_lu_sr[i][j][k]*K_lu_sd[i][j][k])/(SQRT(sigma_yr^2+K_lu_sr[i][j][k]^2)*SQRT(sigma_yd^2+K_lu_sd[i][j][k]^2)) // vertical
-				K_lu_cf[i][j][k] = K_lu_cx[i][j][k]*K_lu_cy[i][j][k]
-				K_lu_br[i][j][k] = K_lu_fl[i][j][k]/(4*pi^2*sigma_xr*sigma_yr*sigma_xd*sigma_yd)*10^12
-				K_lu_tp[i][j][k] = 0.633*E_e^2*(Kp/(lu*0.0934))^2*I_e*u_length/1000
-				K_lu_ap[i][j][k] = 10.84*(Kp/(lu*0.0934))*(E_e^4)*I_e*Np/1000
-				K_lu_eaf[i][j][k] = K_lu_af[i][j][k]*(K_lu_sd[i][j][k]^2/(SQRT(K_lu_sd[i][j][k]^2+sigma_xd^2)*SQRT(K_lu_sd[i][j][k]^2+sigma_yd^2)))
-				K_lu_ebr1[i][j][k] = K_lu_eaf[i][j][k]/(2*pi*SQRT(K_lu_sr[i][j][k]^2+sigma_xr^2)*SQRT(K_lu_sr[i][j][k]^2+sigma_yr^2))*10^6
-				// https://doi.org/10.1103/PhysRevAccelBeams.20.064801
-				emi_r = K_lu_la[i][j][k]/(4*pi)
-				eta_x = 2*pi*beta_x/(u_length/1000)
-				eta_y = 2*pi*beta_y/(u_length/1000)
-				emi_x = sigma_xr*sigma_xd*10^-12
-				emi_y = sigma_yr*sigma_yd*10^-12
-				K_lu_ebr2[i][j][k] = K_lu_fl[i][j][k]/(4*pi^2*SQRT(emi_r^2+emi_x^2+emi_r*emi_x*(eta_x+eta_x^-1))*SQRT(emi_r^2+emi_y^2+emi_r*emi_y*(eta_y+eta_y^-1)))*10^-12 // m rad -> mm mrad
-				K_lu_ebr2[i][j][k] = K_lu_ebr2[i][j][k]/(sqrt(1+(5*n*Np*esp)^2))
-				K_lu_ebr2[i][j][k] = K_lu_ebr2[i][j][k]*(exp(-(n*ph_err*pi/180)^2))	// energy spread effect
-				
-				k = k + 1
-			while(k < n_pnt)
-			j = j + 1
-		while(j < K_pnt)
-		i = i + 1
-	while(i < lu_pnt)
-	
-	SetScale/I	x lu_0,lu_1,"Undulator period (mm)", K_lu_la, K_lu_en, K_lu_fk, K_lu_fl, K_lu_af, K_lu_sr, K_lu_sd, K_lu_cx, K_lu_cy, K_lu_cf, K_lu_br, K_lu_tp, K_lu_ap, K_lu_eaf, K_lu_ebr1, K_lu_ebr2
-	SetScale/I	y K_0,K_1,"K", K_lu_la, K_lu_en, K_lu_fk, K_lu_fl, K_lu_af, K_lu_sr, K_lu_sd, K_lu_cx, K_lu_cy, K_lu_cf, K_lu_br, K_lu_tp, K_lu_ap, K_lu_eaf, K_lu_ebr1, K_lu_ebr2
-	SetScale/I	z 1,n_har,"Harmonic number", K_lu_la, K_lu_en, K_lu_fk, K_lu_fl, K_lu_af, K_lu_sr, K_lu_sd, K_lu_cx, K_lu_cy, K_lu_cf, K_lu_br, K_lu_tp, K_lu_ap, K_lu_eaf, K_lu_ebr1, K_lu_ebr2
-	
-	SetDataFolder savedDF
+//---------------------------------------------------------------------------------------------
+// 3. Parameters (globals in root:Packages:U4Opt) and presets
+//---------------------------------------------------------------------------------------------
+Function U4_InitFolders()
+	NewDataFolder/O root:Packages
+	NewDataFolder/O $ksPkg
+	NewDataFolder/O $ksRes
 End
 
-Function calc_1d(lu, K)
-	Variable lu, K
-	NVAR E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length, n_har = root:un:n_har, ph_err = root:un:ph_err
-	NVAR lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_pnt = root:un:lu_pnt, K_0 = root:un:K_0, K_1 = root:un:K_1, K_pnt = root:un:K_pnt
-	NVAR sigma_xd = root:un:sigma_xd, sigma_yd = root:un:sigma_yd, sigma_xr = root:un:sigma_xr, sigma_yr = root:un:sigma_yr
-	NVAR beta_x = root:un:beta_x, beta_y = root:un:beta_y, esp = root:un:esp
-	SVAR post = root:un:post
-	Variable i, j, n, n_pnt = (n_har+1)/2, Kp, d_K = (K - K0)/(K_pnt-1), hc = 1.2398*10^-6, gg=E_e/0.000511, en_0, en_1, Np, mode
-	Variable eta_x, eta_y, emi_x, emi_y
-	String w = "I_1d", harstr, fl, af, fk, en, qk, gk, bt, br
-	String la, sr, sd, cx, cy, cf, eaf, ebr, emr, efl
-	
-	Controlinfo/W=panelun setMode
-	mode = V_Value
-	if (mode == 2)
-		n_pnt = 1
-	endif
-	
-	K0 = 0.1	// minimum K instead of K_0
-	
-	i=0
-	gk = w + "_gk"
-	Make/D/N=(K_pnt)/O $gk
-	Wave w_gk = $gk
-	Np = floor(u_length/lu)
-	
-	Do
-		n = i*2+1
-		harstr = num2str(n)
-		en = w + "_en_n" + harstr + post
-		fk = w + "_fk_n" + harstr + post
-		fl = w + "_fl_n" + harstr + post
-		af = w + "_af_n" + harstr + post
-		qk = w + "_qk_n" + harstr + post
-		bt = w + "_bt_n" + harstr + post
-		br = w + "_br_n" + harstr + post
-		
-		Make/D/N=(K_pnt)/O $fl, $af, $fk, $en, $"sd", $qk, $bt, $br
-		Wave w_en = $en, w_fk = $fk, w_af = $af, w_fl = $fl, w_sd = $"sd", w_qk = $qk, w_bt = $bt, w_br = $br
-		
-		la = w + "_la_n" + harstr + post
-		sr = w + "_sr_n" + harstr + post
-		sd = w + "_sd_n" + harstr + post
-		cx = w + "_cx_n" + harstr + post
-		cy = w + "_cy_n" + harstr + post
-		cf = w + "_cf_n" + harstr + post
-		eaf = w + "_eaf_n" + harstr + post
-		ebr = w + "_ebr_n" + harstr + post
-		emr = w + "_emr_n" + harstr + post
-		efl = w + "_efl_n" + harstr + post
-		
-		Make/D/N=(K_pnt)/O $la, $sr, $sd, $cx, $cy, $cf, $eaf, $ebr, $emr, $efl
-		Wave w_la = $la, w_sr = $sr, w_sd = $sd, w_cx = $cx, w_cy = $cy, w_cf = $cf, w_eaf = $eaf, w_ebr = $ebr, w_emr = $emr, w_efl = $efl
-		
-		j=0
-		Do
-			Kp = K0 + d_K*j
-			if (mode == 1)
-				w_en[j] = ((10^-3)*(hc))/((lu*10^-3/(2*gg^2))*(1+Kp^2/2)/n)
-			elseif (mode == 2)
-				w_en[j] = ((10^-3)*(hc))/((lu*10^-3/(2*gg^2))*(1+Kp^2))
-			endif
-			w_fk[j] = ((n*Kp)^2/((1+Kp^2/2)^2))*(BESSELJ((n-1)/2,n*Kp^2/(4*(1+Kp^2/2)))-BESSELJ((n+1)/2,n*Kp^2/(4*(1+Kp^2/2))))^2
-			w_qk[j] = (1+Kp^2/2)*(w_fk[j]/n)	// Q(K,n) is used in the flux
-			w_bt[j] = Kp/(0.0934*lu) 	// Magnetic field (T)
-			if (mode == 1)
-				w_fl[j] = 1.431*10^14*Np*w_qk[j]*I_e 	// flux
-				w_af[j] = 1.7441*10^14*Np^2*E_e^2*I_e*w_fk[j] 			// angular flux density
-			elseif (mode == 2)
-				w_fl[j] = 2.86*10^14*Np*I_e*Kp^2/(1+Kp^2)
-				w_af[j] = 3.49*10^14*Np^2*E_e^2*I_e*(Kp/(1+Kp^2))^2 			// angular flux density
-			endif
-			w_br[j] = w_fl[j]/(4*pi^2*sigma_xr*sigma_yr*sigma_xd*sigma_yd)*10^12
-			
-			// additional codes
-			w_la[j] = ((lu*10^-3/(2*gg^2))*(1+Kp^2/2)/n) // m
-			w_sr[j] = 10^6*SQRT(2*(u_length/1000)*(hc/(1000*w_en[j])))/(4*pi)
-			w_sd[j] = 10^6*SQRT((hc/(w_en[j]*1000))/(2*(u_length/1000))) 			// beam divergence
-			w_cx[j] = (w_sr[j]*w_sd[j])/(SQRT(sigma_xr^2+w_sr[j]^2)*SQRT(sigma_xd^2+w_sd[j]^2)) // horizontal
-			w_cy[j] = (w_sr[j]*w_sd[j])/(SQRT(sigma_yr^2+w_sr[j]^2)*SQRT(sigma_yd^2+w_sd[j]^2)) // vertical
-			w_cf[j] = w_cx[j]*w_cy[j]
-			w_eaf[j] = w_fl[j]*(w_sd[j]^2/(SQRT(w_sd[j]^2+sigma_xd^2)*SQRT(w_sd[j]^2+sigma_yd^2))) 			// eff. angular flux density
-			w_ebr[j] = w_eaf[j]/(2*pi*SQRT(w_sr[j]^2+sigma_xr^2)*SQRT(w_sr[j]^2+sigma_yr^2))*10^6
-			// https://doi.org/10.1103/PhysRevAccelBeams.20.064801
-			w_emr[j] = w_la[j]/(4*pi)
-			eta_x = 2*pi*beta_x/(u_length/1000)
-			eta_y = 2*pi*beta_y/(u_length/1000)
-			emi_x = sigma_xr*sigma_xd*10^-12
-			emi_y = sigma_yr*sigma_yd*10^-12
-			w_ebr[j] = w_fl[j]/(4*pi^2*SQRT(w_emr[j]^2+emi_x^2+w_emr[j]*emi_x*(eta_x+eta_x^-1))*SQRT(w_emr[j]^2+emi_y^2+w_emr[j]*emi_y*(eta_y+eta_y^-1)))*10^-12 // m rad -> mm mrad
-			w_ebr[j] = w_ebr[j]/(sqrt(1+(5*n*Np*esp)^2))	// energy spread effect
-			w_ebr[j] = w_ebr[j]*(exp(-(n*ph_err*pi/180)^2))	// energy spread effect
-			w_efl[j] = w_ebr[j]*(4*pi^2*sigma_xr*sigma_yr*sigma_xd*sigma_yd)*10^-12
-			// end codes
-			
-			if (i == 0)
-				w_gk[j] = Kp*(Kp^6+(24/7)*Kp^4+4*Kp^2+(16/7))/((1+Kp^2)^(7/2)) //G(K) is used in the angular power density
-			endif
-			j = j + 1
-		while(j < K_pnt)
-		
-		if (i == 0)
-			en_0 = w_en[K_pnt-1]
-			if (n_pnt == 1)
-				en_1 = w_en[0]
-			endif
-		elseif (i == n_pnt-1)
-			en_1 = w_en[0]
-		endif
-		SetScale/I	x K0,K,"K", w_fk, w_af, w_qk, w_bt, w_br, w_la, w_sr, w_sd, w_cx, w_cy, w_cf, w_eaf, w_ebr, w_emr, w_efl
-		i = i + 1
-	while(i < n_pnt)
-	
-	SetScale/I	x K0,K,"K", w_gk
-
-	Variable pe_pnt = 1000, pe, pe_0 = 0.01, pe_1 = 100, d_pe = (pe_1 - pe_0)/(pe_pnt+1), B = K/(0.0934*lu) 	// Magnetic field (T)
-	String ab, am, fb, fm, ub, um, bb, bm, brb, brm
-	// BM specified by the B0 (field) or curverture (rho)
-	// Variable B0 = 0.54, crt_bm = 3*hc*gg^3/4*pi*rho
-	// BM approximated by the beam energy only: Excel Lightsource2018b.xlsx
-	// a abritary factor of 5 is from SPring-8(8GeV,B0.68T,R39.3m,c28.9keV),SPS-II(3GeV,B0.87T,R11.5m,c5.2keV), SPS-1(1.2GrV,B1.4T,R2.78,c1.37keV)
-	Variable rho_bm = (205.687*exp(-0.0056*(E_e-0.204)^2+0.31*(E_e-0.204))-196.846)/(2*pi*4.5), crt_bm = 3*hc*gg^3/(4*pi*rho_bm)/1000, B0 = crt_bm/(0.665*E_e^2)
-	//printf "\r BM B: " + num2str(B0) + ", rho :" + num2str(rho_bm) + ", omega_c: " + num2str(crt_bm)
-	Variable rho_mw = 3.335*E_e/B, crt_mw = (3*hc*gg^3)/(4*pi*rho_mw)/1000	// crt_mw = (0.665*E_e^2*B)
-	//printf "\r MPW B: " + num2str(B) + ", rho: " + num2str(rho_mw) + ", omega_c: " + num2str(crt_mw)
-	// https://www.jsac.or.jp/bunseki/pdf/bunseki2015/201501nyuumon.pdf
-	en = w + "_en"
-	ab = w + "_af_bm"
-	am = w + "_af_mw"
-	fb = w + "_fl_bm"
-	fm = w + "_fl_mw"
-	ub = w + "_ub"
-	um = w + "_um"
-	bb = w + "_bb"
-	bm = w + "_bm"
-	brb = w + "_br_bm"
-	brm = w + "_br_mw"
-	
-	Make/D/N=(pe_pnt)/O $ab, $am, $en, $fb, $fm, $ub, $um, $bb, $bm, $brb, $brm
-	Wave w_en = $en, w_ab = $ab, w_am = $am, w_fb = $fb, w_fm = $fm, w_ub = $ub, w_um = $um, w_bb = $bb, w_bm = $bm, w_brb = $brb, w_brm = $brm
-
-	j = 0
-	Do
-		w_en[j] = pe_0 + d_pe*j
-		w_ub[j] = w_en[j]/crt_bm	// omega/omega_c
-		w_um[j] = w_en[j]/crt_mw	// https://www.cockcroft.ac.uk/wp-content/uploads/2014/12/Lecture-1.pdf
-		w_bb[j] = Besselk(5/3,w_ub[j]) // Besselk is numerically integrated in AreaXY below
-		w_bm[j] = Besselk(5/3,w_um[j])
-		//w_fb[j] = 2.46*10^13*E_e*I_e*(w_ub[j])*AreaXY(w_ub, w_bb, w_ub[j], Inf)
-		//w_fm[j] = 2.46*10^13*2*Np*E_e*I_e*(w_um[j])*AreaXY(w_um, w_bm, w_um[j], Inf)
-		w_ab[j] = 1.33*10^13*E_e^2*I_e*w_ub[j]^2*BESSELK(2/3,w_ub[j]/2)^2
-		w_am[j] = 1.33*10^13*2*Np*E_e^2*I_e*w_um[j]^2*BESSELK(2/3,w_um[j]/2)^2
-		j = j + 1
-	while(j<pe_pnt)
-	
-	j = 0
-	Do
-		w_fb[j] = 2.46*10^13*E_e*I_e*(w_ub[j])*AreaXY(w_ub, w_bb, w_ub[j], w_ub[pe_pnt-1])		// Inf or w_ub[pe_pnt-1]
-		w_fm[j] = 2.46*10^13*2*Np*E_e*I_e*(w_um[j])*AreaXY(w_um, w_bm, w_um[j], w_um[pe_pnt-1])	// Inf or w_ub[pe_pnt-1]
-		w_brb[j] = w_ab[j]/(2*pi*sigma_xr*sigma_yr)*10^6
-		w_brm[j] = w_am[j]/(2*pi*sigma_xr*sigma_yr)*10^6
-		j = j + 1
-	while(j<pe_pnt)
-	
-	SetScale/I	x pe_0,pe_1,"Energy (keV)", w_en, w_ab, w_am, w_fb, w_fm, w_ub, w_um, w_bb, w_bm, w_brb, w_brm
-	w_fm[pe_pnt-1] = nan	// the last point of integration is zero, then excluded
-	
-	String I_1d_plot
-	Controlinfo/W=panelun setPlotOther
-	//print V_Value
-	if (V_Value == 2)
-		I_1d_plot = "Flux"
-	elseif  (V_Value == 3)
-		I_1d_plot = "AFD"
-	elseif  (V_Value == 4)
-		I_1d_plot = "Bri"
-	elseif  (V_Value == 5)
-		I_1d_plot = "FKn"
-	elseif  (V_Value == 6)
-		I_1d_plot = "FKneV"
-	elseif  (V_Value == 7)
-		I_1d_plot = "QKn"
-	elseif  (V_Value == 8)
-		I_1d_plot = "GKn"
-	elseif  (V_Value == 9)
-		I_1d_plot = "Beam_size"
-	elseif  (V_Value == 10)
-		I_1d_plot = "Beam_div"
-	elseif  (V_Value == 11)
-		I_1d_plot = "CF_x"
-	elseif  (V_Value == 12)
-		I_1d_plot = "CF_y"
-	elseif  (V_Value == 13)
-		I_1d_plot = "CF"
-	elseif  (V_Value == 14)
-		I_1d_plot = "eb"
-	elseif  (V_Value == 15)
-		I_1d_plot = "ef"
-	else
-		return -1
-	endif
-	
-	DoWindow $I_1d_plot
-	if (V_flag == 1)
-		TextBox/W=$I_1d_plot/C/N=$I_1d_plot/F=0/A=LT num2str(E_e)+" GeV, "+num2str(I_e*1000)+" mA, "+num2str(u_length/1000)+" m, period "+num2str(lu)+" mm, max K "+num2str(K)
-	endif
-end
-
-Function calc_1d_plot()
-	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height, E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length
-	NVAR n_har = root:un:n_har, K_0 = root:un:K_0, K_1 = root:un:K_1, K_t = root:un:K_t, K_pnt = root:un:K_pnt, lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_t = root:un:lu_t, overlay = root:un:overlay
-	SVAR post = root:un:post
-	Variable i, j, n, n_pnt = (n_har+1)/2, Kp, d_K = (K_1 - K_0)/(K_pnt-1), lu = lu_1, en_0, en_1, mode, bm_plot
-	String w = "I_1d", harstr, fl, af, fk, en, qk, gk, sr, sd, cx, cy, cf, br, eb, ef
-	
-	String I_1d_plot
-	Controlinfo/W=panelun setPlotOther
-	//print V_Value
-	if (V_Value == 2)
-		I_1d_plot = "Flux"
-	elseif  (V_Value == 3)
-		I_1d_plot = "AFD"
-	elseif  (V_Value == 4)
-		I_1d_plot = "Bri"
-	elseif  (V_Value == 5)
-		I_1d_plot = "FKn"
-	elseif  (V_Value == 6)
-		I_1d_plot = "FKneV"
-	elseif  (V_Value == 7)
-		I_1d_plot = "QKn"
-	elseif  (V_Value == 8)
-		I_1d_plot = "GKn"
-	elseif  (V_Value == 9)
-		I_1d_plot = "Beam_size"
-	elseif  (V_Value == 10)
-		I_1d_plot = "Beam_div"
-	elseif  (V_Value == 11)
-		I_1d_plot = "CF_x"
-	elseif  (V_Value == 12)
-		I_1d_plot = "CF_y"
-	elseif  (V_Value == 13)
-		I_1d_plot = "CF"
-	elseif  (V_Value == 14)
-		I_1d_plot = "eb"
-	elseif  (V_Value == 15)
-		I_1d_plot = "ef"
-	else
-		return -1
-	endif
-	
-	Controlinfo/W=panelun setBMPlot
-	bm_plot = V_Value
-	
-	DoWindow $I_1d_plot
-	variable pltExist = V_flag
-	if (pltExist == 1 && overlay == 0)
-		DoWindow/K $I_1d_plot
-	endif
-	
-	Controlinfo/W=panelun setMode
-	mode = V_Value
-	if (mode == 2)
-		n_pnt = 1
-	endif
-	
-	gk = w + "_gk"
-	if (stringmatch(I_1d_plot,"GKn")==1)
-		Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $gk
-		Label/W=$I_1d_plot left "G"
-		SetAxis/W=$I_1d_plot left 0,1
-	endif
-	
-	i = 0
-	Do
-		n = i*2+1
-		harstr = num2str(n)
-		en = w + "_en_n" + harstr + post
-		fk = w + "_fk_n" + harstr + post
-		qk = w + "_qk_n" + harstr + post
-		fl = w + "_fl_n" + harstr + post
-		af = w + "_af_n" + harstr + post
-		br = w + "_br_n" + harstr + post
-		sr = w + "_sr_n" + harstr + post
-		sd = w + "_sd_n" + harstr + post
-		cx = w + "_cx_n" + harstr + post
-		cy = w + "_cy_n" + harstr + post
-		cf = w + "_cf_n" + harstr + post
-		eb = w + "_ebr_n" + harstr + post	// effective brilliance
-		ef = w + "_efl_n" + harstr + post	// effective flux
-		Wave w_en = $en
-		
-		if (i==0)
-			if (overlay == 1 && pltExist == 1)
-				if (stringmatch(I_1d_plot,"FKneV")==1)
-					AppendToGraph/W=$I_1d_plot $fk vs $en
-				elseif (stringmatch(I_1d_plot,"FKn")==1)
-					AppendToGraph/W=$I_1d_plot $fk
-				elseif (stringmatch(I_1d_plot,"QKn")==1)
-					AppendToGraph/W=$I_1d_plot $qk
-				elseif  (stringmatch(I_1d_plot,"GKn")==1)
-					// skip
-				elseif  (stringmatch(I_1d_plot,"Flux")==1)
-					AppendToGraph/W=$I_1d_plot $fl vs $en
-				elseif  (stringmatch(I_1d_plot,"AFD")==1)
-					AppendToGraph/W=$I_1d_plot $af vs $en
-				elseif  (stringmatch(I_1d_plot,"Bri")==1)
-					AppendToGraph/W=$I_1d_plot $br vs $en
-				elseif  (stringmatch(I_1d_plot,"Beam_size")==1)
-					AppendToGraph/W=$I_1d_plot $sr vs $en
-				elseif  (stringmatch(I_1d_plot,"Beam_div")==1)
-					AppendToGraph/W=$I_1d_plot $sd vs $en
-				elseif  (stringmatch(I_1d_plot,"CF_x")==1)
-					AppendToGraph/W=$I_1d_plot $cx vs $en
-				elseif  (stringmatch(I_1d_plot,"CF_y")==1)
-					AppendToGraph/W=$I_1d_plot $cy vs $en
-				elseif  (stringmatch(I_1d_plot,"CF")==1)
-					AppendToGraph/W=$I_1d_plot $cf vs $en
-				elseif  (stringmatch(I_1d_plot,"eb")==1)
-					AppendToGraph/W=$I_1d_plot $eb vs $en
-				elseif  (stringmatch(I_1d_plot,"ef")==1)
-					AppendToGraph/W=$I_1d_plot $ef vs $en
-				endif
-			else
-				if (stringmatch(I_1d_plot,"FKneV")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $fk vs $en
-				elseif (stringmatch(I_1d_plot,"FKn")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $fk
-				elseif (stringmatch(I_1d_plot,"QKn")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $qk
-				elseif  (stringmatch(I_1d_plot,"GKn")==1)
-					// skip
-				elseif  (stringmatch(I_1d_plot,"Flux")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $fl vs $en
-				elseif  (stringmatch(I_1d_plot,"AFD")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $af vs $en
-				elseif  (stringmatch(I_1d_plot,"Bri")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $br vs $en
-				elseif  (stringmatch(I_1d_plot,"Beam_size")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $sr vs $en
-				elseif  (stringmatch(I_1d_plot,"Beam_div")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $sd vs $en
-				elseif  (stringmatch(I_1d_plot,"CF_x")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $cx vs $en
-				elseif  (stringmatch(I_1d_plot,"CF_y")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $cy vs $en
-				elseif  (stringmatch(I_1d_plot,"CF")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $cf vs $en
-				elseif  (stringmatch(I_1d_plot,"eb")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $eb vs $en
-				elseif  (stringmatch(I_1d_plot,"ef")==1)
-					Display/N=$I_1d_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize) $ef vs $en
-				endif
-			endif
-		else
-			if (stringmatch(I_1d_plot,"FKneV")==1)
-				AppendToGraph/W=$I_1d_plot $fk vs $en
-			elseif (stringmatch(I_1d_plot,"FKn")==1)
-				AppendToGraph/W=$I_1d_plot $fk
-			elseif (stringmatch(I_1d_plot,"QKn")==1)
-				AppendToGraph/W=$I_1d_plot $qk
-			elseif (stringmatch(I_1d_plot,"GKn")==1)
-				// skip
-			elseif (stringmatch(I_1d_plot,"Flux")==1)
-				AppendToGraph/W=$I_1d_plot $fl vs $en
-			elseif (stringmatch(I_1d_plot,"AFD")==1)
-				AppendToGraph/W=$I_1d_plot $af vs $en
-			elseif (stringmatch(I_1d_plot,"Bri")==1)
-				AppendToGraph/W=$I_1d_plot $br vs $en
-			elseif (stringmatch(I_1d_plot,"Beam_size")==1)
-				AppendToGraph/W=$I_1d_plot $sr vs $en
-			elseif (stringmatch(I_1d_plot,"Beam_div")==1)
-				AppendToGraph/W=$I_1d_plot $sd vs $en
-			elseif (stringmatch(I_1d_plot,"CF_x")==1)
-				AppendToGraph/W=$I_1d_plot $cx vs $en
-			elseif (stringmatch(I_1d_plot,"CF_y")==1)
-				AppendToGraph/W=$I_1d_plot $cy vs $en
-			elseif (stringmatch(I_1d_plot,"CF")==1)
-				AppendToGraph/W=$I_1d_plot $cf vs $en
-			elseif (stringmatch(I_1d_plot,"eb")==1)
-				AppendToGraph/W=$I_1d_plot $eb vs $en
-			elseif (stringmatch(I_1d_plot,"ef")==1)
-				AppendToGraph/W=$I_1d_plot $ef vs $en
-			endif
-		endif
-		if (stringmatch(I_1d_plot,"Flux")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $fl, numpnts($en), num2str(n)
-		elseif (stringmatch(I_1d_plot,"AFD")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $af, numpnts($en), num2str(n)
-		elseif (stringmatch(I_1d_plot,"Bri")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $br, numpnts($en), num2str(n)
-		elseif (stringmatch(I_1d_plot,"FKneV")==1 || stringmatch(I_1d_plot,"FKn")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $fk, 1, num2str(n)
-		elseif (stringmatch(I_1d_plot,"QKn")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $qk, K_t-0.1, num2str(n)
-		elseif  (stringmatch(I_1d_plot,"GKn")==1)
-				// skip
-		elseif  (stringmatch(I_1d_plot,"Beam_size")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $sr, numpnts($en), num2str(n)
-		elseif  (stringmatch(I_1d_plot,"Beam_div")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $sd, numpnts($en), num2str(n)
-		elseif  (stringmatch(I_1d_plot,"CF_x")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $cx, numpnts($en), num2str(n)
-		elseif  (stringmatch(I_1d_plot,"CF_y")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $cy, numpnts($en), num2str(n)
-		elseif  (stringmatch(I_1d_plot,"CF")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $cf, numpnts($en), num2str(n)
-		elseif (stringmatch(I_1d_plot,"eb")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $eb, numpnts($en), num2str(n)
-		elseif (stringmatch(I_1d_plot,"ef")==1)
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $ef, numpnts($en), num2str(n)
-		endif
-		
-		if (i == 0)
-			en_0 = w_en[K_pnt-1]
-			if (n_pnt == 1)
-				en_1 = w_en[0]
-			endif
-		elseif (i == n_pnt-1)
-			en_1 = w_en[0]
-		endif
-		
-		i = i + 1
-	while(i < n_pnt)
-	
-	if (overlay == 0)
-		ModifyGraph/W=$I_1d_plot mirror=2
-		ModifyGraph/W=$I_1d_plot grid=1,tick(left)=3,tick(bottom)=2,minor=1,gridStyle=3,gridRGB=(48059,48059,48059)
-		if (stringmatch(I_1d_plot,"Flux")==1 || stringmatch(I_1d_plot,"AFD")==1 || stringmatch(I_1d_plot,"Bri")==1 || stringmatch(I_1d_plot,"eb")==1 || stringmatch(I_1d_plot,"ef")==1)
-			if (stringmatch(I_1d_plot,"Flux")==1)
-				Label/W=$I_1d_plot left "Flux (ph/s/0.1%bw)"
-				if (bm_plot == 1)
-					AppendToGraph/W=$I_1d_plot $"I_1d_fl_bm" vs $"I_1d_en"
-					AppendToGraph/W=$I_1d_plot $"I_1d_fl_mw" vs $"I_1d_en"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_fl_bm", 3, "BM (hor. mrad)"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_fl_mw", 10, "MPW (hor. mrad)"
-				endif
-			elseif (stringmatch(I_1d_plot,"AFD")==1)
-				Label/W=$I_1d_plot left "Angular flux density (ph/s/mrad\S2\M/0.1%bw)"
-				if (bm_plot == 1)
-					AppendToGraph/W=$I_1d_plot $"I_1d_af_bm" vs $"I_1d_en"
-					AppendToGraph/W=$I_1d_plot $"I_1d_af_mw" vs $"I_1d_en"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_af_bm", 3, "BM (hor. mrad)"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_af_mw", 10, "MPW (hor. mrad)"
-				endif
-			elseif (stringmatch(I_1d_plot,"Bri")==1)
-				Label/W=$I_1d_plot left "Brilliance (ph/s/mm2/mrad\S2\M/0.1%bw)"
-				if (bm_plot == 1)
-					AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
-					AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
-				endif
-			elseif (stringmatch(I_1d_plot,"eb")==1)
-				Label/W=$I_1d_plot left "Effective brilliance (ph/s/mm\S2\M/mrad\S2\M/0.1%bw)"
-				if (bm_plot == 1)
-					AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
-					AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
-				endif
-			elseif (stringmatch(I_1d_plot,"ef")==1)
-				Label/W=$I_1d_plot left "Effective flux (ph/s/0.1%bw)"
-				if (bm_plot == 1)
-					AppendToGraph/W=$I_1d_plot $"I_1d_br_bm" vs $"I_1d_en"
-					AppendToGraph/W=$I_1d_plot $"I_1d_br_mw" vs $"I_1d_en"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_bm", 3, "BM (hor. mrad)"
-					Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=$I_1d_plot $"I_1d_br_mw", 10, "MPW (hor. mrad)"
-				endif
-			endif
-			Label/W=$I_1d_plot bottom "Photon energy (keV)"
-			ModifyGraph/W=$I_1d_plot log=1
-			SetAxis/W=$I_1d_plot left 1e+11,*
-			//SetAxis/W=$I_1d_plot bottom *,100
-			//SetAxis/W=$I_1d_plot bottom en_0,en_1
-			
-			// add edge position K, L3, M5, and need XAS_edges.txt loaded as a delimited text
-			if (WaveExists($"Element")==1 && WaveExists($"K_x")==1 && WaveExists($"K_y")==1)
-				AppendToGraph/R/W=$I_1d_plot $"K_y" vs $"K_x"
-				ModifyGraph/W=$I_1d_plot mode(K_y)=3,rgb(K_y)=(34952,34952,34952),textMarker(K_y)={$"Element","default",0,0,5,0.00,0.00}
-				ModifyGraph/W=$I_1d_plot tick(right)=3,noLabel(right)=1
-			endif
-			if (WaveExists($"Element")==1 && WaveExists($"L3_x")==1 && WaveExists($"L3_y")==1)
-				AppendToGraph/R/W=$I_1d_plot $"L3_y" vs $"L3_x"
-				ModifyGraph/W=$I_1d_plot mode(L3_y)=3,rgb(L3_y)=(34952,34952,34952),textMarker(L3_y)={$"Element","default",0,0,5,0.00,0.00}
-			endif
-			if (WaveExists($"Element")==1 && WaveExists($"M5_x")==1 && WaveExists($"M5_y")==1)
-				AppendToGraph/R/W=$I_1d_plot $"M5_y" vs $"M5_x"
-				ModifyGraph/W=$I_1d_plot mode(M5_y)=3,rgb(M5_y)=(34952,34952,34952),textMarker(M5_y)={$"Element","default",0,0,5,0.00,0.00}
-			endif
-			
-		elseif (stringmatch(I_1d_plot,"FKneV")==1)
-			Label/W=$I_1d_plot left "F(K,n)"
-			Label/W=$I_1d_plot bottom "Photon energy (keV)"
-			SetAxis/W=$I_1d_plot bottom en_0,en_1
-		elseif (stringmatch(I_1d_plot,"FKn")==1 || stringmatch(I_1d_plot,"FKneV")==1)
-			Label/W=$I_1d_plot left "F(K,n)"
-		elseif (stringmatch(I_1d_plot,"QKn")==1)
-			Label/W=$I_1d_plot left "Q"
-		elseif (stringmatch(I_1d_plot,"Beam_size")==1)
-			Label/W=$I_1d_plot left "Beam size (um)"
-			Label/W=$I_1d_plot bottom "Photon energy (keV)"
-		elseif (stringmatch(I_1d_plot,"Beam_div")==1)
-			Label/W=$I_1d_plot left "Beam divergence (urad)"
-			Label/W=$I_1d_plot bottom "Photon energy (keV)"
-		elseif (stringmatch(I_1d_plot,"CF_x")==1)
-			Label/W=$I_1d_plot left "Horizontal coherent fraction"
-			Label/W=$I_1d_plot bottom "Photon energy (keV)"
-		elseif (stringmatch(I_1d_plot,"CF_y")==1)
-			Label/W=$I_1d_plot left "Vertical coherent fraction"
-			Label/W=$I_1d_plot bottom "Photon energy (keV)"
-		elseif (stringmatch(I_1d_plot,"CF")==1)
-			Label/W=$I_1d_plot left "Coherent fraction"
-			Label/W=$I_1d_plot bottom "Photon energy (keV)"
-		endif
-	
-	
-		setcolor()
-		TextBox/W=$I_1d_plot/C/N=$I_1d_plot/F=0/A=LT num2str(E_e)+" GeV, "+num2str(I_e*1000)+" mA, "+num2str(u_length/1000)+" m, period "+num2str(lu_t)+" mm, max K "+num2str(K_t)
-	else
-		setcolor()
-		TextBox/W=$I_1d_plot/C/N=$I_1d_plot/F=0/A=LT "overlay mode"
-	endif
-end
-
-Function Gap_lu_K()
-	NVAR E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length, n_har = root:un:n_har
-	NVAR lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_pnt = root:un:lu_pnt, K_0 = root:un:K_0, K_1 = root:un:K_1, K_pnt = root:un:K_pnt
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c
-	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
-	
-	String savedDF = GetDataFolder(1), gapstr
-	Variable i = 0, j = 0, d_gap = (gap_1 - gap_0)/(gap_pnt-1), d_lu = (lu_1 - lu_0)/(lu_pnt-1), magnet_mode=1, gap, lu, gap_rng_0, gap_rng_1
-	
-	Controlinfo/W=panelun setType
-	magnet_mode = V_Value
-	
-	Do 
-		j = 0
-		gap = gap_0+d_gap*i
-		gapstr = num2str(gap)
-		Make/D/N=(lu_pnt)/O $"Gap_lu_field_gap" + gapstr, $"Gap_lu_K_gap" + gapstr, $"Gap_lu" + gapstr
-		Wave w_field = $"Gap_lu_field_gap" + gapstr, w_K = $"Gap_lu_K_gap" + gapstr, w_gap_lu = $"Gap_lu" + gapstr
-		Make/D/N=(lu_pnt,gap_pnt)/O $"Gap_lu_field_gap", $"Gap_lu_K_gap", $"Gap_lu"
-		Wave m_gap_lu_field = $"Gap_lu_field_gap", m_gap_lu_K_gap = $"Gap_lu_K_gap", m_gap_lu = $"Gap_lu"
-		
-		Do
-			lu = lu_0+d_lu*j
-			w_gap_lu[j] = gap/lu
-			
-			if (gap/lu > gap_lu_0 && gap/lu < gap_lu_1)
-//				if (magnet_mode == 3)
-//					w_field[j] = 2*Br*(sin(pi/M)/(pi/M))*exp(-pi*(gap/lu))*(1-exp(-2*pi*(h_lu_r)))
-//				elseif (magnet_mode == 6)
-//					w_field[j] = (0.28052+0.05798*lu-0.0009*lu^2+5.1E-6*lu^3)*exp(-pi*((gap/lu)-0.5))
-//				else
-//					w_field[j] = T_a*exp((gap/lu)*(T_b+T_c*(gap/lu)))
-//				endif
-				
-				w_field[j] = calc_field(gap, lu)
-				w_K[j] = 0.0934*w_field[j]*lu
-			else
-				w_field[j] = NaN
-				w_K[j] = NaN
-			endif
-			
-			m_gap_lu_field[j][i] = w_field[j]
-			m_gap_lu_K_gap[j][i] = w_K[j]
-			m_gap_lu[j][i] = w_gap_lu[j]
-			j = j + 1
-		while(j < lu_pnt)
-		
-		SetScale/I	x lu_0,lu_1,"Undulator period (mm)", w_field, w_K, w_gap_lu
-		KillWaves/Z w_gap_lu
-		i = i + 1
-	while(i < gap_pnt)
-	
-	// K matrix in Field vs period plot
-	Variable fld_0 = WaveMin($"Gap_lu_field_gap" + num2str(gap_1)), fld_1 = WaveMax($"Gap_lu_field_gap" + num2str(gap_0)), fld_pnt=100
-	Variable d_fld = (fld_1 - fld_0)/(fld_pnt+1), fld, N, mode, hc = 1.2398*10^-6, gg=E_e/0.000511, pe
-	Make/D/N=(lu_pnt,fld_pnt)/O $"Gap_lu_field_K", $"Gap_lu_field_fk", $"Gap_lu_field_fl", $"Gap_lu_field_af", $"Gap_lu_field_en", $"Gap_lu_field_mw"
-	Wave m_gap_lu_field_K = $"Gap_lu_field_K", m_gap_lu_field_fk = $"Gap_lu_field_fk", m_gap_lu_field_fl = $"Gap_lu_field_fl", m_gap_lu_field_af = $"Gap_lu_field_af", m_gap_lu_field_en = $"Gap_lu_field_en", m_gap_lu_field_mw = $"Gap_lu_field_mw"
-	
-	//printf "\r Field min: " + num2str(fld_0) + ", max: "+num2str(fld_1)
-	Controlinfo/W=panelun setMode
-	mode = V_Value
-	
-	i=0
-	Do
-		j = 0
-		fld = fld_0 + d_fld * i
-		Do
-			lu = lu_0+d_lu*j
-			N = floor(u_length/lu)
-			m_gap_lu_field_K[j][i] = 0.0934*fld*lu
-			m_gap_lu_field_en[j][i] = ((10^-3)*(hc))/((lu*10^-3/(2*gg^2))*(1+m_gap_lu_field_K[j][i]^2/2))
-			m_gap_lu_field_fk[j][i] = ((n_har*m_gap_lu_field_K[j][i])^2/((1+m_gap_lu_field_K[j][i]^2/2)^2))*(BESSELJ((n_har-1)/2,n_har*m_gap_lu_field_K[j][i]^2/(4*(1+m_gap_lu_field_K[j][i]^2/2)))-BESSELJ((n_har+1)/2,n_har*m_gap_lu_field_K[j][i]^2/(4*(1+m_gap_lu_field_K[j][i]^2/2))))^2
-			if (mode == 1)
-				m_gap_lu_field_fl[j][i] = 1.431*10^14*N*(1+m_gap_lu_field_K[j][i]^2/2)*(m_gap_lu_field_fk[j][i]/n_har)*I_e // it depends on fk formula
-				m_gap_lu_field_af[j][i] = 1.7441*10^14*N^2*E_e^2*I_e*m_gap_lu_field_fk[j][i]
-			elseif (mode == 2)
-				m_gap_lu_field_fl[j][i] = 2.86*10^14*N*I_e*m_gap_lu_field_K[j][i]^2/(1+m_gap_lu_field_K[j][i]^2) // it depends on fk formula
-				m_gap_lu_field_af[j][i] = 3.49*10^14*N^2*E_e^2*I_e*(m_gap_lu_field_K[j][i]/(1+m_gap_lu_field_K[j][i]^2))^2 
-			endif
-			// MPW AFD at 50 keV
-			pe = 50
-			m_gap_lu_field_mw[j][i] = 1.33*10^13*2*N*E_e^2*I_e*(pe/(0.665*E_e^2*fld))^2*BESSELK(2/3,(pe/(0.665*E_e^2*fld))/2)^2
-			
-			j = j + 1
-		while(j<lu_pnt)
-		i = i + 1
-	while(i<fld_pnt)
-	
-	SetScale/I	x lu_0,lu_1,"Undulator period (mm)", m_gap_lu_field, m_gap_lu_K_gap, m_gap_lu, m_gap_lu_field_K, m_gap_lu_field_fk, m_gap_lu_field_fl, m_gap_lu_field_af, m_gap_lu_field_en, m_gap_lu_field_mw
-	SetScale/I	y gap_0,gap_1,"Gap (mm)", m_gap_lu_field, m_gap_lu_K_gap, m_gap_lu
-	SetScale/I  y fld_0, fld_1,"Field (T)", m_gap_lu_field_K, m_gap_lu_field_fk, m_gap_lu_field_fl, m_gap_lu_field_af, m_gap_lu_field_en, m_gap_lu_field_mw
-	
-	SetDataFolder savedDF
-	DoWindow/F panelun
-End
-
-Function plot_field_lu()
-	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, lu_0 = root:un:lu_0, lu_1 = root:un:lu_1
-	Variable i = 0, d_gap = (gap_1 - gap_0)/(gap_pnt-1), gap, lu = lu_1-(lu_1-lu_0)/10
-	String gapstr, m_plot, Field_lu_plot = "Field_lu_plot", gap_list, gap_wave
-	
-	DoWindow $Field_lu_plot
-	if (V_flag == 1)
-		DoWindow/K $Field_lu_plot
-	endif
-	
-	m_plot = "Gap_lu_field_K"		// plot matrix data: default: "Gap_lu_field_K"
-									// can be "Gap_lu_field_mw", "Gap_lu_field_fl", "Gap_lu_field_af"
-	// K contour in field vs period plot
-	Display/N=$Field_lu_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
-	AppendMatrixContour/W=$Field_lu_plot $m_plot
-	ModifyContour/W=$Field_lu_plot $m_plot autoLevels={*,*,11}
-	ModifyGraph/W=$Field_lu_plot nticks=5,manTick=0,manMinor(bottom)={0,0}
-	ModifyGraph/W=$Field_lu_plot grid=1,tick=2,mirror=2,minor(left)=1,gridStyle=3,gridRGB=(34952,34952,34952)
-	
-	// Field vs period for each gap value
-	Controlinfo/W=panelun setGapPlot
-	if (V_Value == 1)		
-		Do 
-			gap = gap_0+d_gap*i
-			gapstr = num2str(gap)
-			AppendToGraph/W=$Field_lu_plot $"Gap_lu_field_gap" + gapstr
-			ModifyGraph/W=$Field_lu_plot  lsize($"Gap_lu_field_gap" + gapstr)=1.5
-			Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=Field_lu_plot $"Gap_lu_field_gap" + gapstr, lu, gapstr+" mm"
-			i = i + 1
-		while(i<gap_pnt)
-		
-		i =0
-		gap_list = WaveList("Gap_lu_field_gap*", ";", "DIMS:1")
-		print ItemsInList(gap_list, ";")
-		Do
-			gap_wave = StringFromList(i, gap_list, ";")
-			KillWaves/Z $gap_wave
-			i = i + 1
-		while(i < ItemsInList(gap_list, ";"))
-	endif
-	
-	ModifyGraph/W=$Field_lu_plot mirror=2
-	ModifyGraph/W=$Field_lu_plot grid=1,tick(left)=3,tick(bottom)=2,minor=1,gridStyle=3,gridRGB=(48059,48059,48059)
-	//Label/W=Field_lu_plot left "Field (T)"
-	//Label/W=Field_lu_plot bottom "Undulator period (mm)"
-	setcolor()
-	TextBox/W=$Field_lu_plot/C/N=$Field_lu_plot/F=0/A=LT "K"	// default "K", "flux" or "AFD"
-	
-	DoWindow/F panelun
-End
-
-Function calc_field_lu_w()		// wiggler mode
-	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height
-	NVAR E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length, pe_wigg = root:un:pe_wigg, max_power = root:un:max_power
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_pnt = root:un:lu_pnt
-	NVAR T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c, fld_0 = root:un:fld_0, fld_1 = root:un:fld_1, fld_pnt = root:un:fld_pnt
-	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
-	NVAR sigma_xr = root:un:sigma_xr, sigma_yr = root:un:sigma_yr, sigma_xd = root:un:sigma_xd, sigma_yd = root:un:sigma_yd, ph_err = root:un:ph_err
-	NVAR emi_x = root:un:emi_x, emi_y = root:un:emi_y, beta_x = root:un:beta_x, beta_y = root:un:beta_y , esp = root:un:esp
-	Variable i = 0, j=0, d_gap = (gap_1 - gap_0)/(gap_pnt-1), gap, d_lu = (lu_1-lu_0)/(lu_pnt-1), lu, n_har, plot_type, magnet_mode, eta_x, eta_y
-	String Period_field_plot = "Period_field_plot", m_plot, gapstr, g_plot, plot_add
-	
-	String savedDF = GetDataFolder(1)
-	
-	Controlinfo/W=panelun setPlotWigg
-	if (V_Value == 1)
-		plot_type = 1	// spectral flux E=Ec
-	elseif (V_Value ==2)
-		plot_type = 2	// Spectral central brightness
-	elseif (V_Value ==3)
-		plot_type = 3
-	elseif (V_Value ==4)
-		plot_type = 4
-	elseif (V_Value ==5)
-		plot_type = 5
-	elseif (V_Value ==6)
-		plot_type = 6
-	endif
-	//https://photon-science.desy.de/sites/site_photonscience/content/e62/e189219/e187240/e187241/e187242/infoboxContent187245/f3_eng.pdf
-	
-	//Variable fld_0 = 1, fld_1 = 3, fld_pnt=100
-	Variable d_fld = (fld_1 - fld_0)/(fld_pnt+1), fld, N, hc = 1.2398*10^-6, gg=E_e/0.000511
-	
-	Make/D/N=(lu_pnt,fld_pnt)/O $"Flux_lu_field_K", $"Flux_lu_field_mw", $"Flux_lu_field_en", $"Flux_lu_field_fk", $"Flux_lu_field_pw", $"Flux_lu_field_ul", $"Flux_lu_field_n", $"Flux_lu_field_pa"
-	Wave m_flux_lu_field_K = $"Flux_lu_field_K", m_flux_lu_field_mw = $"Flux_lu_field_mw", m_flux_lu_field_en = $"Flux_lu_field_en", m_flux_lu_field_fk = $"Flux_lu_field_fk", m_flux_lu_field_pw = $"Flux_lu_field_pw", m_flux_lu_field_ul = $"Flux_lu_field_ul", m_flux_lu_field_n = $"Flux_lu_field_n", m_flux_lu_field_pa = $"Flux_lu_field_pa"
-	
-	Make/D/N=(lu_pnt,fld_pnt)/O $"Flux_lu_field_ha", $"Flux_lu_field_ag", $"Flux_lu_field_ap", $"Flux_lu_field_fl", $"Flux_lu_field_ef", $"Flux_lu_field_em"
-	Wave m_flux_lu_field_ha = $"Flux_lu_field_ha", m_flux_lu_field_ag = $"Flux_lu_field_ag", m_flux_lu_field_ap = $"Flux_lu_field_ap", m_flux_lu_field_fl = $"Flux_lu_field_fl", m_flux_lu_field_ef = $"Flux_lu_field_ef", m_flux_lu_field_em = $"Flux_lu_field_em"
-	
-	i=0
-	Do
-		j = 0
-		lu = lu_0+d_lu*i
-		Do
-			fld = fld_0 + d_fld * j
-			//N = (u_length/lu)	// use floor for practical application 
-			m_flux_lu_field_K[i][j] = 0.0934*fld*lu	// K
-			m_flux_lu_field_en[i][j] = ((10^-3)*(hc))/((lu*10^-3/(2*gg^2))*(1+m_flux_lu_field_K[i][j]^2/2))
-			
-			m_flux_lu_field_pw[i][j] = 0.633 * E_e^2 * fld^2 * 1 * I_e	// kW power per m
-			m_flux_lu_field_pa[i][j] = 0.633 * E_e^2 * fld^2 * m_flux_lu_field_ul[i][j] * I_e	// kW for ID length
-			
-			if (plot_type <= 2)	
-				m_flux_lu_field_ul[i][j] = max_power/m_flux_lu_field_pw[i][j]	// ID length (m)
-				m_flux_lu_field_n[i][j] = (1000*m_flux_lu_field_ul[i][j]/lu)	// # periods: use floor for practical application 
-			else
-				m_flux_lu_field_ul[i][j] = u_length/1000
-				m_flux_lu_field_n[i][j] = 1000*m_flux_lu_field_ul[i][j]/lu
-			endif
-			
-			m_flux_lu_field_ap[i][j] = 10.84 * fld * (E_e^4) * I_e * m_flux_lu_field_n[i][j]/1000	// kW/mrad
-			n_har = floor(pe_wigg/m_flux_lu_field_en[i][j])
-			
-			if (mod(n_har, 2) == 0)
-				n_har = n_har - 1
-			endif
-			// sec 3.7, https://indico.ictp.it/event/a02011/contribution/1/material/0/0.pdf
-			//
-			m_flux_lu_field_ag[i][j] = 1000*2*sqrt((1+m_flux_lu_field_K[i][j]^2)/(gg^2))	// angle mrad: a factor of 2 for both sides (fin angle), convoluted between 1/gg and K/gg
-			//m_flux_lu_field_ag[i][j] = m_flux_lu_field_K[i][j]/gg
-			m_flux_lu_field_ha[i][j] = n_har
-			// undulator Fk
-			m_flux_lu_field_fk[i][j] = ((n_har*m_flux_lu_field_K[i][j])^2/((1+m_flux_lu_field_K[i][j]^2/2)^2))*(BESSELJ((n_har-1)/2,n_har*m_flux_lu_field_K[i][j]^2/(4*(1+m_flux_lu_field_K[i][j]^2/2)))-BESSELJ((n_har+1)/2,n_har*m_flux_lu_field_K[i][j]^2/(4*(1+m_flux_lu_field_K[i][j]^2/2))))^2
-			m_flux_lu_field_fl[i][j] = 1.431*10^14*m_flux_lu_field_n[i][j]*(1+m_flux_lu_field_K[i][j]^2/2)*(m_flux_lu_field_fk[i][j]/m_flux_lu_field_ha[i][j])*I_e 
-
-			if (plot_type == 1)	// wiggler < max power per horizontal mrad
-				m_flux_lu_field_mw[i][j] = 2.458*10^13*2*m_flux_lu_field_n[i][j]*E_e*I_e*(pe_wigg/(0.665*E_e^2*fld))*0.6522
-			elseif (plot_type == 2)		// wiggler < max power mrad^2
-				m_flux_lu_field_mw[i][j] = 1.325*10^13*2*m_flux_lu_field_n[i][j]*E_e^2*I_e*(pe_wigg/(0.665*E_e^2*fld))^2*(BESSELK(2/3,(pe_wigg/(2*0.665*E_e^2*fld))))^2
-			elseif (plot_type == 3)	// wiggler at u_length mrad^2
-				m_flux_lu_field_mw[i][j] = 1.325*10^13*2*m_flux_lu_field_n[i][j]*E_e^2*I_e*(pe_wigg/(0.665*E_e^2*fld))^2*(BESSELK(2/3,(pe_wigg/(2*0.665*E_e^2*fld))))^2
-			elseif (plot_type == 4)	// undulator at u_length mrad^2
-				m_flux_lu_field_mw[i][j] = 1.7441*10^14*m_flux_lu_field_n[i][j]^2*E_e^2*I_e*m_flux_lu_field_fk[i][j]
-			elseif (plot_type == 5)	// undulator at u_length mrad^2
-				m_flux_lu_field_mw[i][j] = m_flux_lu_field_fl[i][j]
-			elseif (plot_type == 6)	// undulator at u_length mrad^2
-				m_flux_lu_field_em[i][j] = ((lu*10^-3/(2*gg^2))*(1+m_flux_lu_field_K[i][j]^2/2)/m_flux_lu_field_ha[i][j])/(4*pi)
-				eta_x = 2*pi*beta_x/(u_length/1000)
-				eta_y = 2*pi*beta_y/(u_length/1000)
-				emi_x = sigma_xr*sigma_xd*10^-12
-				emi_y = sigma_yr*sigma_yd*10^-12
-				m_flux_lu_field_mw[i][j] = m_flux_lu_field_fl[i][j]/(4*pi^2*SQRT(m_flux_lu_field_em[i][j]^2+emi_x^2+m_flux_lu_field_em[i][j]*emi_x*(eta_x+eta_x^-1))*SQRT(m_flux_lu_field_em[i][j]^2+emi_y^2+m_flux_lu_field_em[i][j]*emi_y*(eta_y+eta_y^-1)))*10^-12 // m rad -> mm mrad
-				m_flux_lu_field_mw[i][j] = m_flux_lu_field_mw[i][j]/(sqrt(1+(5*m_flux_lu_field_ha[i][j]*m_flux_lu_field_n[i][j]*esp)^2))	// energy spread effect
-				m_flux_lu_field_mw[i][j] = m_flux_lu_field_mw[i][j]*(exp(-(m_flux_lu_field_ha[i][j]*ph_err*pi/180)^2))	// energy spread effect
-				m_flux_lu_field_ef[i][j] = m_flux_lu_field_mw[i][j]*(4*pi^2*sigma_xr*sigma_yr*sigma_xd*sigma_yd)*10^-12
-				m_flux_lu_field_mw[i][j] = m_flux_lu_field_ef[i][j]
-			endif
-			
-			j = j + 1
-		while(j<fld_pnt)
-		i = i + 1
-	while(i<lu_pnt)
-	
-	SetScale/I	x lu_0,lu_1,"ID period (mm)", m_flux_lu_field_K, m_flux_lu_field_mw, m_flux_lu_field_ul, m_flux_lu_field_n, m_flux_lu_field_pw, m_flux_lu_field_pa, m_flux_lu_field_ha, m_flux_lu_field_en, m_flux_lu_field_ag, m_flux_lu_field_ap, m_flux_lu_field_fl, m_flux_lu_field_ef
-	SetScale/I  y fld_0, fld_1,"Field (T)", m_flux_lu_field_K, m_flux_lu_field_mw, m_flux_lu_field_ul, m_flux_lu_field_n, m_flux_lu_field_pw, m_flux_lu_field_pa, m_flux_lu_field_ha, m_flux_lu_field_en, m_flux_lu_field_ag, m_flux_lu_field_ap, m_flux_lu_field_fl, m_flux_lu_field_ef
-
-	Controlinfo/W=panelun setType
-	magnet_mode = V_Value
-
-	i=0
-	Do
-		j = 0
-		gap = gap_0 + d_gap * i
-		gapstr = num2str(gap)
-		Make/D/N=(lu_pnt)/O $"Flux_lu_field" + gapstr
-		Wave m_flux_lu_field = $"Flux_lu_field" + gapstr
-		
-		Do
-			lu = lu_0 + d_lu * j
-			m_flux_lu_field[j] = calc_field(gap, lu)
-			j = j + 1
-		while(j<lu_pnt)
-		
-		SetScale/I x lu_0,lu_1,"ID period (mm)", m_flux_lu_field
-		i = i + 1
-	while(i<gap_pnt)
-		
-	SetDataFolder savedDF
-end
-
-Function plot_field_lu_w()
-	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height
-	NVAR E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length, pe_wigg = root:un:pe_wigg, max_power = root:un:max_power
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, lu_0 = root:un:lu_0, lu_1 = root:un:lu_1, lu_pnt = root:un:lu_pnt
-	NVAR fld_0 = root:un:fld_0, fld_1 = root:un:fld_1, fld_pnt = root:un:fld_pnt, iplot=root:un:iplot
-	
-	Variable i = 0, j=0, d_gap = (gap_1 - gap_0)/(gap_pnt-1), gap, d_lu = (lu_1-lu_0)/(lu_pnt-1), lu, n_har, plot_type, magnet_mode, eta_x, eta_y
-	String Period_field_plot = "Period_field_plot", m_plot, gapstr, g_plot, plot_add
-	
-	String savedDF = GetDataFolder(1)
-	
-	DoWindow $Period_field_plot
-	if (V_flag == 1)
-		DoWindow/K $Period_field_plot
-	endif
-	
-	Controlinfo/W=panelun setPlotWigg
-	if (V_Value == 1)
-		plot_type = 1	// spectral flux E=Ec
-	elseif (V_Value ==2)
-		plot_type = 2	// Spectral central brightness
-	elseif (V_Value ==3)
-		plot_type = 3
-	elseif (V_Value ==4)
-		plot_type = 4
-	elseif (V_Value ==5)
-		plot_type = 5
-	elseif (V_Value ==6)
-		plot_type = 6
-	endif
-	
-	m_plot = "Flux_lu_field_mw"
-	
-	Display/N=$Period_field_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
-	AppendMatrixContour/W=$Period_field_plot $m_plot
-	ModifyContour/W=$Period_field_plot $m_plot autoLevels={*,*,11}
-	ModifyGraph/W=$Period_field_plot nticks=5,manTick=0,manMinor(bottom)={0,0}
-	ModifyGraph/W=$Period_field_plot grid=1,tick=2,mirror=2,minor(left)=1,gridStyle=3,gridRGB=(34952,34952,34952)
-	// append image
-	Controlinfo/W=panelun setimgplot
-	if (V_Value == 1)
-		AppendImage/W=$Period_field_plot $m_plot
-		ModifyImage/W=$Period_field_plot $m_plot ctab={*, *, Rainbow, 0 }
-	endif
-
-	//setcolor()
-	if (plot_type == 1)	// wiggler < max power
-		TextBox/W=$Period_field_plot/C/N=$Period_field_plot/F=0/A=LT "Spectral Flux density (ph/s/mrad/0.1%bw) limited by "+num2str(max_power)+" kW at "+num2str(pe_wigg)+" keV"	
-	elseif (plot_type == 2)	// wiggler < max power
-		TextBox/W=$Period_field_plot/C/N=$Period_field_plot/F=0/A=LT "Angular Flux density (ph/s/mrad\S2\M/0.1%bw) limited by "+num2str(max_power)+" kW at "+num2str(pe_wigg)+" keV"
-	elseif (plot_type == 3)	// wiggler at u_length
-		TextBox/W=$Period_field_plot/C/N=$Period_field_plot/F=0/A=LT "Angular Flux density (ph/s/mrad\S2\M/0.1%bw) at "+num2str(u_length)+" mm at "+num2str(pe_wigg)+" keV in Wiggler"
-	elseif (plot_type == 4)	// undulator at u_length
-		TextBox/W=$Period_field_plot/C/N=$Period_field_plot/F=0/A=LT "Angular Flux density (ph/s/mrad\S2\M/0.1%bw) at "+num2str(u_length)+" mm at "+num2str(pe_wigg)+" keV in Undulator"
-	elseif (plot_type == 5)	// undulator at u_length
-		TextBox/W=$Period_field_plot/C/N=$Period_field_plot/F=0/A=LT "Flux (ph/s/0.1%bw) at "+num2str(u_length)+" mm at "+num2str(pe_wigg)+" keV in Undulator"
-	elseif (plot_type == 6)	// undulator at u_length
-		TextBox/W=$Period_field_plot/C/N=$Period_field_plot/F=0/A=LT "Effective Flux (ph/s/0.1%bw) at "+num2str(u_length)+" mm at "+num2str(pe_wigg)+" keV in Undulator"
-	endif
-	SetAxis/W=Period_field_plot left fld_0,fld_1
-	SetAxis/W=Period_field_plot bottom lu_0,lu_1
-	
-	i=0
-	Do
-		gap = gap_0 + d_gap * i
-		gapstr = num2str(gap)
-		g_plot = "Flux_lu_field" + gapstr
-		AppendToGraph/W=$Period_field_plot $g_plot
-		ModifyGraph/W=$Period_field_plot lsize($g_plot)=1.5
-		Tag/A=RT/B=0/F=0/I=0/L=0/Z=0/W=Period_field_plot/X=1/y=1 $g_plot, lu_1, gapstr+" mm"
-		i = i + 1
-	while(i<gap_pnt)
-	
-	setcolor()
-	
-	Controlinfo/W=panelun setAddWigg
-	if (V_Value == 1)
-		plot_add = "Flux_lu_field_ag"	// angle
-	elseif (V_Value == 2)
-		plot_add = "Flux_lu_field_ha"	// harmonics
-	elseif (V_Value == 3)
-		plot_add = "Flux_lu_field_K"	// K
-	elseif (V_Value == 4)	
-		plot_add = "Flux_lu_field_n"	// # periods
-	elseif (V_Value == 5)
-		plot_add = "Flux_lu_field_pw"	// kW power per 1 m
-	elseif (V_Value == 6)
-		plot_add = "Flux_lu_field_pa"	// kW power total
-	elseif (V_Value == 7)
-		plot_add = "Flux_lu_field_ul"	// total length
-	endif
-	
-	AppendMatrixContour/W=$Period_field_plot $plot_add
-	ModifyContour/W=$Period_field_plot $plot_add autoLevels={*,*,6}
-	ModifyContour/W=$Period_field_plot $plot_add rgbLines=(43690,43690,43690), labelFStyle=2
-	
-	If (stringmatch(plot_add,"Flux_lu_field_ha")==1)
-		ModifyContour $plot_add manLevels={1,2,21}
-	endif
-		
-	SetDataFolder savedDF
-	DoWindow/F panelun
-End
-
-Function phaseError()
-	NVAR winpos = root:un:winpos, winsize = root:un:winsize, w_width = root:un:w_width, w_height = root:un:w_height
-	Variable i, j, err, n
-	Variable n_0 = 1, n_1 = 15, err_deg_0 = 0, err_deg_1 = 20, d_err_deg = 0.01
-	// phase error in equation based on the radian unit
-	Variable err_0 = err_deg_0*pi/180, d_err = d_err_deg*pi/180
-	Variable n_pnt = (n_1-n_0+2)/2, err_pnt = (err_deg_1 - err_deg_0)/d_err_deg + 1
-	String Phase_error_plot = "Phase_error_plot"
-	
-	Make/D/N=(n_pnt,err_pnt)/O I_n_err
-	i = 0
-	Do
-		j = 0
-		n = n_0+2*i
-		Do
-			err = err_0+d_err*j
-			I_n_err[i][j] = exp(-(n*err)^2)
-			j = j + 1
-		while(j < err_pnt)
-		i = i + 1
-	while(i < n_pnt)
-	
-	SetScale/P	x n_0,2,"Harmonic number", I_n_err
-	SetScale/I	y err_deg_0,err_deg_1,"Phase error (º)", I_n_err
-	
-	DoWindow $Phase_error_plot
-	if (V_flag == 1)
-		DoWindow/F $Phase_error_plot
-	else
-		Display/N=$Phase_error_plot/W=(winpos+w_width/winsize+10, 10, winpos+2*w_width/winsize, 10+w_height/winsize)
-		AppendMatrixContour/W=$Phase_error_plot I_n_err
-		ModifyContour/W=$Phase_error_plot I_n_err autoLevels={*,*,11}
-		ModifyGraph/W=$Phase_error_plot nticks=5,manTick(bottom)={1,2,0,0},manMinor(bottom)={0,0}
-		ModifyGraph/W=$Phase_error_plot grid=1,tick=2,mirror=2,minor(left)=1,gridStyle=3,gridRGB=(34952,34952,34952)
-		SetAxis/W=Phase_error_plot left err_deg_0,err_deg_1
-		TextBox/W=$Phase_error_plot/C/N=$Phase_error_plot/F=0/A=LT "I/I0"
-	endif
-end
-
-Function set_E_e(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR E_e = root:un:E_e
-	K_lu_energy()
-	Gap_lu_K()
-	
-	NVAR lu_t = root:un:lu_t, K_t = root:un:K_t
-	calc_1d(lu_t, K_t)
-end
-
-Function set_I_e(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR I_e = root:un:I_e
-	K_lu_energy()
-	Gap_lu_K()
-	
-	NVAR lu_t = root:un:lu_t, K_t = root:un:K_t
-	calc_1d(lu_t, K_t)
-end
-
-Function set_u_length(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR u_length = root:un:u_length
-	K_lu_energy()
-	Gap_lu_K()
-	
-	NVAR lu_t = root:un:lu_t, K_t = root:un:K_t
-	calc_1d(lu_t, K_t)
-end
-
-Function set_n_har(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR n_har = root:un:n_har
-	K_lu_energy()
-	Gap_lu_K()
-	NVAR lu_t = root:un:lu_t, K_t = root:un:K_t
-	calc_1d(lu_t, K_t)
-	calc_1d_plot()
-end
-
-Function set_lu_0(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR lu_0 = root:un:lu_0
-	K_lu_energy()
-	Gap_lu_K()
-end
-
-Function set_lu_1(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR lu_1 = root:un:lu_1
-	K_lu_energy()
-	Gap_lu_K()
-end
-
-Function set_lu_pnt(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR lu_pnt = root:un:lu_pnt
-	K_lu_energy()
-	Gap_lu_K()
-end
-
-Function set_K_0(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR K_0 = root:un:K_0
-	K_lu_energy()
-	Gap_lu_K()
-end
-
-Function set_K_1(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR K_1 = root:un:K_1
-	K_lu_energy()
-	Gap_lu_K()
-end
-
-Function set_K_pnt(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR K_pnt = root:un:K_pnt
-	K_lu_energy()
-	Gap_lu_K()
-end
-
-Function set_E_x(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR emi_x = root:un:emi_x
-	K_lu_energy()
-end
-
-Function set_E_y(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR emi_y = root:un:emi_y
-	K_lu_energy()
-end
-
-Function set_B_x(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR beta_x = root:un:beta_x
-	K_lu_energy()
-end
-
-Function set_B_y(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR beta_y = root:un:beta_y
-	K_lu_energy()
-end
-
-Function set_S_xr(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR sigma_xr = root:un:sigma_xr, sigma_xd = root:un:sigma_xd, emi_x = root:un:emi_x, emi_y = root:un:emi_y, coupling = root:un:coupling
-	emi_x = sigma_xr * sigma_xd *10^-12
-	coupling = emi_y/emi_x
-	//printf "%.2e\r", emi_x
-	//printf "%.2e\r", emi_y
-	K_lu_energy()
-end
-
-Function set_S_yr(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR sigma_yr = root:un:sigma_yr, sigma_yd = root:un:sigma_yd, emi_x = root:un:emi_x, emi_y = root:un:emi_y, coupling = root:un:coupling
-	emi_y = sigma_yr * sigma_yd *10^-12
-	coupling = emi_y/emi_x
-	K_lu_energy()
-end
-
-Function set_S_xd(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR sigma_xd = root:un:sigma_xd, sigma_xr = root:un:sigma_xr, emi_x = root:un:emi_x, emi_y = root:un:emi_y, coupling = root:un:coupling
-	emi_x = sigma_xr * sigma_xd *10^-12
-	coupling = emi_y/emi_x
-	K_lu_energy()
-end
-
-Function set_S_yd(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR sigma_yd = root:un:sigma_yd, sigma_yr = root:un:sigma_yr, emi_x = root:un:emi_x, emi_y = root:un:emi_y, coupling = root:un:coupling
-	emi_y = sigma_yr * sigma_yd *10^-12
-	coupling = emi_y/emi_x
-	K_lu_energy()
-end
-
-Function set_esp(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR esp = root:un:esp
-	K_lu_energy()
-end
-
-Function set_cou(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR coupling = root:un:coupling, emi_x = root:un:emi_x, emi_y = root:un:emi_y
-	coupling = emi_y/emi_x
-	K_lu_energy()
-end
-
-Function set_preset(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	NVAR E_e = root:un:E_e, I_e = root:un:I_e
-	NVAR emi_x = root:un:emi_x, emi_y = root:un:emi_y, beta_x = root:un:beta_x, beta_y = root:un:beta_y, sigma_xr = root:un:sigma_xr, sigma_yr = root:un:aigma_yr
-	NVAR sigma_xd = root:un:sigma_xd, sigma_yd = root:un:aigma_yd, esp = root:un:esp, coupling = root:un:coupling
-	SVAR ring = root:un:ring, post = root:un:post
-	
-	if (popNum == 1)
-		ring = ""
-	elseif (popNum == 2) // SPS-II
-		E_e = 3
-		I_e = 0.30
-		emi_x = 9.5e-10
-		emi_y = 9.5e-12
-		beta_x = 9.99
-		beta_y = 1.6
-		sigma_xr = 97.44
-		sigma_yr = 3.9
-		sigma_xd = 9.754
-		sigma_yd = 2.437
-		esp = 0.00077
-		coupling = 0.01
-		ring = "_SPS-II"
-	elseif (popNum == 3) // SPring-8
-		E_e = 8
-		I_e = 0.10
-		emi_x = 2.395e-9
-		emi_y = 4.79e-12
-		beta_x = 31.2
-		beta_y = 5
-		sigma_xr = 317.1
-		sigma_yr = 4.894
-		sigma_xd = 8.762
-		sigma_yd = 0.9788
-		esp = 0.0011
-		coupling = 0.002
-		ring = "_SP8"
-	elseif (popNum == 4) //SPS-I
-		E_e = 1.2
-		I_e = 0.15
-		emi_x = 5.516e-8
-		emi_y = 3.74e-9
-		beta_x = 31.2
-		beta_y = 3.884
-		sigma_xr = 1313
-		sigma_yr = 120.6
-		sigma_xd = 42.15
-		sigma_yd = 32.91
-		esp = 0.0001
-		coupling = 0.0678
-		ring = "_SPS-I"
-	endif
-	post = ring
-End
-
-Function set_IDset(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	NVAR lu_t = root:un:lu_t, gap_0 = root:un:gap_0, M = root:un:M, K_t = root:un:K_t
-	SVAR ring = root:un:ring, post = root:un:post
-	//printf(ring)
-	if (popNum == 1)
-		post = ""
-	elseif (popNum == 2) // PPM32
-		PopupMenu settype, mode=1
-		lu_t = 32
-		gap_0 = 8
-		K_t = 2.4
-		post = ring + "_PPM32_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 3) // PPM60
-		PopupMenu settype, mode=1
-		lu_t = 60
-		gap_0 = 25.6
-		post = ring + "_PPM60_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 4) // PPM62
-		PopupMenu settype, mode=1
-		lu_t = 62
-		gap_0 = 8
-		post = ring + "_PPM62_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 5) // HYB19
-		PopupMenu settype, mode=2
-		lu_t = 19
-		gap_0 = 5.2
-		K_t = 1.79
-		post = ring + "_HYB19_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 6) // HYB20
-		PopupMenu settype, mode=2
-		lu_t = 20
-		gap_0 = 5
-		post = ring + "_HYB20_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 7) // HYB52
-		PopupMenu settype, mode=2
-		lu_t = 52
-		gap_0 = 7
-		post = ring + "_HYB52_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 8) // MMM10
-		PopupMenu settype, mode=10
-		lu_t = 10
-		gap_0 = 4.2
-		
-		M = 2
-		post = ring + "_MMM10_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 9) // MMM10
-		PopupMenu settype, mode=10
-		lu_t = 8
-		gap_0 = 3.2
-		
-		M = 2
-		post = ring + "_MMM8_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 10) // MMM10
-		PopupMenu settype, mode=10
-		lu_t = 6
-		gap_0 = 2.2
-		
-		M = 2
-		post = ring + "_MMM6_g" + num2str(gap_0) + "mm"
-	elseif (popNum == 11) // MMM10
-		PopupMenu settype, mode=10
-		lu_t = 4
-		gap_0 = 1.6
-		
-		M = 2
-		post = ring + "_MMM4_g" + num2str(gap_0) + "mm"
-	endif
-	set_lu_scale_func()
-End
-
-Function set_post(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR post = root:un:post
-End
-
-Function set_overlay(ctrlName,checked) : CheckBoxControl
-	String ctrlName
-	Variable checked
-	
-	NVAR overlay = root:un:overlay
-	overlay = checked
-End
-
-
-Function set_Type_mag(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	NVAR T_a = root:un:T_a
-	NVAR T_b = root:un:T_b
-	NVAR T_c = root:un:T_c
-	
-	if (popNum == 1)
-		NVAR PPM_a = root:un:PPM_a
-		NVAR PPM_b = root:un:PPM_b
-		NVAR PPM_c = root:un:PPM_c
-		T_a = PPM_a
-		T_b = PPM_b
-		T_c = PPM_c
-	elseif (popNum == 2)
-		NVAR HYB_a = root:un:HYB_a
-		NVAR HYB_b = root:un:HYB_b
-		NVAR HYB_c = root:un:HYB_c
-		T_a = HYB_a
-		T_b = HYB_b
-		T_c = HYB_c
-	elseif (popNum == 3)
-		NVAR HFe_a = root:un:HFe_a
-		NVAR HFe_b = root:un:HFe_b
-		NVAR HFe_c = root:un:HFe_c
-		T_a = HFe_a
-		T_b = HFe_b
-		T_c = HFe_c
-	elseif (popNum == 4)
-		NVAR HCo_a = root:un:HCo_a
-		NVAR HCo_b = root:un:HCo_b
-		NVAR HCo_c = root:un:HCo_c
-		T_a = HCo_a
-		T_b = HCo_b
-		T_c = HCo_c
-	elseif (popNum == 5)
-		NVAR CPM_a = root:un:CPM_a
-		NVAR CPM_b = root:un:CPM_b
-		NVAR CPM_c = root:un:CPM_c
-		T_a = CPM_a
-		T_b = CPM_b
-		T_c = CPM_c
-	elseif (popNum == 6)
-		NVAR CPH_a = root:un:CPH_a
-		NVAR CPH_b = root:un:CPH_b
-		NVAR CPH_c = root:un:CPH_c
-		T_a = CPH_a
-		T_b = CPH_b
-		T_c = CPH_c
-	elseif (popNum == 7)
-		NVAR SCM_a = root:un:SCM_a
-		NVAR SCM_b = root:un:SCM_b
-		NVAR SCM_c = root:un:SCM_c
-		T_a = SCM_a
-		T_b = SCM_b
-		T_c = SCM_c
-	elseif (popNum == 7)
-		// SCM(Kim)
-	elseif (popNum == 8)
-		// User define
-	elseif (popNum == 9)
-		// PPM(Br, M, h)
-	endif
-	
-	Gap_lu_K()
-	Plot_field_lu()
-End
-
-Function set_T_a(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR T_a = root:un:T_a
-	Gap_lu_K()
-end
-
-Function set_T_b(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR T_b = root:un:T_b
-	Gap_lu_K()
-end
-
-Function set_T_c(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR T_c = root:un:T_c
-	Gap_lu_K()
-	Plot_field_lu()
-end
-
-Function set_Br(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR Br = root:un:Br
-	Gap_lu_K()
-end
-
-Function set_M(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR M = root:un:M
-	Gap_lu_K()
-end
-
-Function set_h_lu_r(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR h_lu_r = root:un:h_lu_r
-	Gap_lu_K()
-end
-
-Function set_gap_0(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR gap_0 = root:un:gap_0
-	Gap_lu_K()
-	K_lu_energy()
-	B_un_plot()
-end
-
-Function set_gap_1(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR gap_1 = root:un:gap_1
-	Gap_lu_K()
-	K_lu_energy()
-	B_un_plot()
-end
-
-Function set_gap_pnt(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR gap_pnt = root:un:gap_pnt
-	Gap_lu_K()
-	K_lu_energy()
-	B_un_plot()
-end
-
-Function set_mode(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	K_lu_energy()
-	Gap_lu_K()
-	Other_plots()
-End
-
-Function set_plot_type(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	Gap_lu_K()
-	K_lu_energy()
-	B_un_plot()
-End
-
-Function set_data_type(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	K_lu_energy()
-	Gap_lu_K()
-	B_un_plot()
-End
-
-Function set_color_type(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	Gap_lu_K()
-	K_lu_energy()
-	B_un_plot()
-End
-
-Function set_color_rev(ctrlName,checked) : CheckBoxControl
-	String ctrlName
-	Variable checked
-	
-	NVAR crev = root:un:crev
-	Gap_lu_K()
-	K_lu_energy()
-	B_un_plot()
-End
-
-Function set_gap_plot(ctrlName,checked) : CheckBoxControl
-	String ctrlName
-	Variable checked
-	
-	NVAR gplot = root:un:gplot
-	Gap_lu_K()
-	K_lu_energy()
-	B_un_plot()
-End
-
-Function set_color_gap(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-End
-
-Function set_plot_gap(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	K_lu_energy()
-	Gap_lu_K()
-	Gap_lu_plot()
-End
-
-Function set_plot_other(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	K_lu_energy()
-	Gap_lu_K()
-	Other_plots()
-End
-
-Function set_BM_plot(ctrlName,checked) : CheckBoxControl
-	String ctrlName
-	Variable checked
-	
-	NVAR xplot = root:un:xplot
-	K_lu_energy()
-	Gap_lu_K()
-	Other_plots()
-End
-
-Function luscaleproc(name, value, event)
-	String name	// name of this slider control
-	Variable value	// value of slider
-	Variable event	// bit field: bit 0: value set; 1: mouse down, 
-				//   2: mouse up, 3: mouse moved
-	NVAR K_t = root:un:K_t, lu_t = root:un:lu_t, E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c
-	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
-	SVAR lu_str = root:un:lu_str, K_str = root:un:K_str
-	lu_str = "Period "+num2str(value)
-	Variable field, gap = gap_0	// gap at the minimum specified in the initial gap range.
-	String plot_type
-	
-	Controlinfo/W=panelun setType
-	
-	if (gap/lu_t > gap_lu_0 && gap/lu_t < gap_lu_1)
-		field = calc_field(gap, lu_t)
-		K_t = 0.0934*field*lu_t
-	else
-		field = NaN
-		K_t = NaN
-	endif
-			
-	calc_1d(lu_t, K_t)	
-	K_str = "max K "+num2str(K_t)
-	
-	Controlinfo/W=panelun setPlotType
-	if (V_Value == 1)
-		plot_type = "c"
-	else
-		plot_type = "i"
-	endif
-	
-	Controlinfo/W=panelun setGapPlot
-	if (V_Value == 1)
-		String topGraphName = "Un_plot_" + plot_type + "_" + targetName(1)
-		DoWindow $topGraphName
-		if (V_flag == 1)
-			Cursor/S=2/C=(1,16019,65535)/W=$topGraphName A, $"Gap_lu_K_gap"+num2str(gap_0), lu_t
-		endif
+static Function DefVar(name, val)			// create a global only if it does not exist yet
+	String name
+	Variable val
+	NVAR/Z v = $name
+	if (!NVAR_Exists(v))
+		Variable/G $name = val
 	endif
 End
 
-Function Kscaleproc(name, value, event)
-	String name	// name of this slider control
-	Variable value	// value of slider
-	Variable event	// bit field: bit 0: value set; 1: mouse down, 
-				//   2: mouse up, 3: mouse moved
-	NVAR K_t = root:un:K_t, lu_t = root:un:lu_t, K_max = root:un:K_max, E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c
-	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
-	SVAR lu_str = root:un:lu_str, K_str = root:un:K_str
-	K_str = "max K "+num2str(value)
-	Variable field, gap = gap_0	// gap at the minimum specified in the initial gap range.
-	
-	calc_1d(lu_t, value)
-End
-
-Function set_lu_scale(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	set_lu_scale_func()
-End
-	
-Function set_lu_scale_func()
-	NVAR K_t = root:un:K_t, lu_t = root:un:lu_t, E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c
-	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
-	SVAR lu_str = root:un:lu_str, K_str = root:un:K_str
-	
-	ControlInfo/W=panelun setluscale
-	lu_str = "Period "+num2str(V_Value)
-	Variable field, gap = gap_0	// gap at the minimum specified in the initial gap range.
-	String plot_type
-	
-	//Controlinfo/W=panelun setType
-	
-	if (gap/lu_t > gap_lu_0 && gap/lu_t < gap_lu_1)
-		field = calc_field(gap, lu_t)
-		K_t = 0.0934*field*lu_t
-	else
-		field = NaN
-		K_t = NaN
+static Function DefStr(name, val)
+	String name, val
+	SVAR/Z sv = $name
+	if (!SVAR_Exists(sv))
+		String/G $name = val
 	endif
-			
-	calc_1d(V_Value, K_t)	
-	K_str = "max K "+num2str(K_t)
-	
-	Controlinfo/W=panelun setPlotType
-	if (V_Value == 1)
-		plot_type = "c"
-	else
-		plot_type = "i"
-	endif
-	
-	Controlinfo/W=panelun setGapPlot
-	if (V_Value == 1)
-		String topGraphName = "Un_plot_" + plot_type + "_" + targetName(1)
-		DoWindow $topGraphName
-		if (V_flag == 1)
-			Cursor/S=2/C=(1,16019,65535)/W=$topGraphName A, $"Gap_lu_K_gap"+num2str(gap_0), lu_t
-		endif
-	endif
-	
-end
-
-Function set_K_scale(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR K_t = root:un:K_t, lu_t = root:un:lu_t, K_max = root:un:K_max, E_e = root:un:E_e, I_e = root:un:I_e, u_length = root:un:u_length
-	NVAR gap_0 = root:un:gap_0, gap_1 = root:un:gap_1, gap_pnt = root:un:gap_pnt, T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c
-	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
-	SVAR lu_str = root:un:lu_str, K_str = root:un:K_str
-	K_str = "max K "+num2str(varNum)
-	Variable field, gap = gap_0	// gap at the minimum specified in the initial gap range.
-	
-	calc_1d(lu_t, varNum)
-end
-
-
-Function set_ph_err(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR K_t = root:un:K_t, lu_t = root:un:lu_t
-	calc_1d(lu_t, K_t)
-end
-
-Function set_pe_wigg(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR pe_wigg = root:un:pe_wigg
-	calc_field_lu_w()
-end
-
-Function set_max_power(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR max_power = root:un:max_power
-	calc_field_lu_w()
-end
-
-Function set_plot_wigg(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	calc_field_lu_w()
-	plot_field_lu_w()
 End
 
-Function set_add_wigg(ctrlName, popNum, popStr) : PopupMenuControl
-	String ctrlName
-	Variable popNum
-	String popStr
-	
-	calc_field_lu_w()
-	plot_field_lu_w()
+Function U4_InitGlobals()
+	DFREF saveDF = GetDataFolderDFR()
+	U4_InitFolders()
+	SetDataFolder $ksPkg
+	// machine (SPS-II defaults)
+	DefVar("E_e", 3); DefVar("I_e", 0.3); DefVar("emit_x", 9.5e-10); DefVar("coupling", 0.01)
+	DefVar("beta_x", 9.99); DefVar("beta_y", 1.6); DefVar("eta_x", 0); DefVar("sig_E", 7.7e-4); DefVar("bm_B", 0)
+	// device
+	DefVar("L_id", 3); DefVar("pol", 0); DefVar("n_har", 7); DefVar("ph_err", 0); DefVar("ph_model", 0)
+	DefVar("mag_type", 1); DefVar("mag_a", 2.076); DefVar("mag_b", -3.24); DefVar("mag_c", 0)
+	DefVar("Br", 1.38); DefVar("M_blk", 4); DefVar("h_ratio", 0.5); DefVar("fill_f", 1)
+	DefVar("gl_min", 0.001); DefVar("gl_max", 1)
+	// ranges
+	DefVar("lu_min", 15); DefVar("lu_max", 25); DefVar("lu_pnt", 71)
+	DefVar("K_min", 1); DefVar("K_max", 3); DefVar("K_pnt", 21)
+	DefVar("gap_min", 4); DefVar("gap_max", 10); DefVar("gap_pnt", 4)
+	// target device and tuning curves
+	DefVar("lu_t", 20); DefVar("K_t", 2); DefVar("K_auto", 1); DefVar("Ktune_min", 0.5); DefVar("tune_pnt", 101)
+	DefVar("eph_min", 0.1); DefVar("eph_max", 100)
+	// wiggler / field-period map
+	DefVar("B_min", 1); DefVar("B_max", 8); DefVar("B_pnt", 100); DefVar("eph_w", 50); DefVar("P_max", 25)
+	DefVar("wlen_mode", 0)
+	// plot settings
+	DefVar("und_q", 1); DefVar("und_style", 1); DefVar("crev", 0); DefVar("gap_curves", 1); DefVar("und_lev", 15)
+	DefVar("gap_q", 1); DefVar("tune_q", 1); DefVar("tune_bm", 0); DefVar("tune_keep", 0); DefVar("tune_nkeep", 0)
+	DefVar("wig_q", 1); DefVar("wig_extra", 2); DefVar("wig_img", 0); DefVar("wig_gaps", 1)
+	DefVar("wig_crev", 0); DefVar("wig_lev", 12); DefStr("wig_ctab", "Rainbow")
+	DefVar("tgt_tick", 0); DefVar("tgt_pend", 0); DefVar("tgt_mtick", 0)		// slider throttling state
+	DefStr("ctab", "Rainbow"); DefStr("ring", "SPS-II"); DefStr("readout", ""); DefStr("beamInfo", ""); DefStr("id_name", "")
+	SetDataFolder saveDF
 End
 
-Function set_fld_0(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR fld_0 = root:un:fld_0
-	calc_field_lu_w()
-end
-
-Function set_fld_1(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR fld_1 = root:un:fld_1
-	calc_field_lu_w()
-end
-
-Function set_fld_pnt(ctrlName,varNum,varStr,varName) : SetVariableControl
-	String ctrlName,varStr,varName
-	Variable varNum
-	
-	NVAR fld_pnt = root:un:fld_pnt
-	calc_field_lu_w()
-end
-
-Function set_img_plot(ctrlName,checked) : CheckBoxControl
-	String ctrlName
-	Variable checked
-	
-	NVAR iplot = root:un:iplot
-	calc_field_lu_w()
-	plot_field_lu_w()
+Function U4_LoadPar(s)						// fill the beam/device structure from the globals
+	STRUCT U4Par &s
+	DFREF d = $ksPkg
+	NVAR/SDFR=d E_e, I_e, L_id, emit_x, coupling, beta_x, beta_y, eta_x, sig_E, ph_err, pol, ph_model
+	s.E_e = E_e
+	s.I_e = I_e
+	s.L_id = L_id
+	s.emit_x = emit_x
+	s.emit_y = emit_x * coupling
+	s.beta_x = beta_x
+	s.beta_y = beta_y
+	s.eta_x = eta_x
+	s.sig_E = sig_E
+	s.ph_err = ph_err
+	s.pol = pol
+	s.ph_model = ph_model
 End
 
-Function config_type_mag(type)
-	Variable type
-	
-End
-
-Function calc_field(gap, lu)
+Function U4_Field(gap, lu)					// field model with the current panel parameters
 	Variable gap, lu
-	NVAR gap_lu_0 = root:un:gap_lu_0, gap_lu_1 = root:un:gap_lu_1
-	NVAR Br = root:un:Br, M = root:un:M, h_lu_r = root:un:h_lu_r, T_a = root:un:T_a, T_b = root:un:T_b, T_c = root:un:T_c
-	Variable field, epsilon
-	
-	if (gap/lu > gap_lu_0 && gap/lu < gap_lu_1)
-		Controlinfo/W=panelun setType
-		if (V_Value == 10)
-			epsilon = 1/(1+1/M)
-			field = 2*Br*(sin(epsilon*pi/M)/(pi/M))*exp(-pi*(gap/lu))*(1-exp(-2*pi*(h_lu_r)))
-		elseif (V_Value == 8)
-			field = (0.28052+0.05798*lu-0.0009*lu^2+5.1E-6*lu^3)*exp(-pi*((gap/lu)-0.5))
-		else
-			field = T_a*exp((gap/lu)*(T_b+T_c*(gap/lu)))
-		endif
-	else
-		field = NaN
-	endif
-	
-	return field
+	DFREF d = $ksPkg
+	NVAR/SDFR=d mag_type, mag_a, mag_b, mag_c, Br, M_blk, h_ratio, fill_f, gl_min, gl_max
+	return U4_FieldModel(mag_type, gap, lu, mag_a, mag_b, mag_c, Br, M_blk, h_ratio, fill_f, gl_min, gl_max)
 End
 
-function setcolor0()
-    string trl=tracenamelist("",";",1), item
-    variable items=itemsinlist(trl), i
-    variable ink=103/(items-1)
-    colortab2wave yellowHot256
-    wave/i/u M_colors
-    for(i=0;i<items;i+=1)
-        item=stringfromlist(i,trl)
-        ModifyGraph rgb($item)=(M_colors[140+i*ink][0],M_colors[140+i*ink][1],M_colors[140+i*ink][2])
-    endfor
-    killwaves/z M_colors
-end
+Function U4_GapFromField(B, lu)
+	Variable B, lu
+	DFREF d = $ksPkg
+	NVAR/SDFR=d mag_type, mag_a, mag_b, mag_c, Br, M_blk, h_ratio, fill_f
+	return U4_GapModel(mag_type, B, lu, mag_a, mag_b, mag_c, Br, M_blk, h_ratio, fill_f)
+End
 
-function setcolor()
-    string trl=tracenamelist("",";",1), item
-    variable items=itemsinlist(trl), i
-    variable r, g, b
-    
-    for(i=0;i<items;i+=1)
-        item=stringfromlist(i,trl)
-        if (mod(i,10)==0)
-        	r=0
-        	g=16019
-        	b=65535
-        elseif (mod(i,10)==1)
-        	r=52428
-        	g=34958
-        	b=1
-        elseif (mod(i,10)==2)
-        	r=1
-        	g=52428
-        	b=1
-        elseif (mod(i,10)==3)
-        	r=39321
-        	g=39319
-        	b=1
-        elseif (mod(i,10)==4)
-        	r=29524
-        	g=1
-        	b=58982
-        elseif (mod(i,10)==5)
-        	r=1
-        	g=34817
-        	b=52428
-        elseif (mod(i,10)==6)
-        	r=39321
-        	g=1
-        	g=15729
-        elseif (mod(i,10)==7)
-        	r=52428
-        	g=4958
-        	b=1
-        elseif (mod(i,10)==8)
-        	r=1
-        	g=39321
-        	b=19939
-        elseif (mod(i,10)==9)
-        	r=1
-        	g=34817
-        	b=52428
-        else
-        	r=0
-        	g=0
-        	b=65535
-        endif
-        ModifyGraph rgb($item)=(r,g,b)
-    endfor
-end
+Function U4_TargetK()						// K of the target device (from field at min gap if K_auto)
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t, K_t, K_auto, gap_min
+	NVAR/SDFR=d mag_type, mag_a, mag_b, mag_c, Br, M_blk, h_ratio, fill_f
+	Variable K
+	if (K_auto)
+		// field model extrapolated outside gl_min..gl_max, so K follows the minimum-gap line
+		// instead of keeping an old value (see U4_TargetExtrap)
+		K = U4_KfromB(U4_FieldModel(mag_type, gap_min, lu_t, mag_a, mag_b, mag_c, Br, M_blk, h_ratio, fill_f, -inf, inf), lu_t)
+		if (numtype(K) == 0 && K != K_t)		// write only on change (K_t is shown by a control)
+			K_t = K
+		endif
+	endif
+	return K_t
+End
 
+Function U4_TargetExtrap()					// 1 if the target K comes from the extrapolated field model
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t, K_auto, gap_min, gl_min, gl_max
+	Variable gl = gap_min / lu_t
+	return K_auto && !(gl > gl_min && gl < gl_max)
+End
+
+Function U4_SetMagnet(mtype)				// select a magnet model; exponential presets load a,b,c
+	Variable mtype
+	DFREF d = $ksPkg
+	NVAR/SDFR=d mag_type, mag_a, mag_b, mag_c
+	mag_type = mtype
+	if (mtype <= 7)
+		mag_a = str2num(StringFromList(mtype - 1, ksMagA))
+		mag_b = str2num(StringFromList(mtype - 1, ksMagB))
+		mag_c = str2num(StringFromList(mtype - 1, ksMagC))
+	endif
+End
+
+Function U4_ApplyRing(name)
+	String name
+	DFREF d = $ksPkg
+	NVAR/SDFR=d E_e, I_e, emit_x, coupling, beta_x, beta_y, eta_x, sig_E
+	SVAR/SDFR=d ring
+	strswitch (name)
+		case "SPS-II":
+			E_e = 3; I_e = 0.30; emit_x = 9.5e-10; coupling = 0.01; beta_x = 9.99; beta_y = 1.6; eta_x = 0; sig_E = 7.7e-4
+			break
+		case "SPring-8":
+			E_e = 8; I_e = 0.10; emit_x = 2.395e-9; coupling = 0.002; beta_x = 31.2; beta_y = 5; eta_x = 0.146; sig_E = 1.1e-3
+			break
+		case "SPS-I":
+			E_e = 1.2; I_e = 0.15; emit_x = 5.516e-8; coupling = 0.0678; beta_x = 31.2; beta_y = 3.884; eta_x = 0; sig_E = 1e-4
+			break
+		default:
+			return 0
+	endswitch
+	ring = name
+End
+
+Function U4_ApplyID(name)
+	String name
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t, gap_min, M_blk, Br, h_ratio, fill_f, K_auto, pol, n_har, lu_min, lu_max
+	Variable span
+	K_auto = 1
+	pol = 0				// all presets are planar except APPLE-II
+	strswitch (name)
+		case "PPM32":
+			U4_SetMagnet(1); lu_t = 32; gap_min = 8
+			break
+		case "PPM60":
+			U4_SetMagnet(1); lu_t = 60; gap_min = 25.6
+			break
+		case "PPM62":
+			U4_SetMagnet(1); lu_t = 62; gap_min = 8
+			break
+		case "HYB19":
+			U4_SetMagnet(2); lu_t = 19; gap_min = 5.2
+			break
+		case "HYB20":
+			U4_SetMagnet(2); lu_t = 20; gap_min = 5
+			break
+		case "HYB52":
+			U4_SetMagnet(2); lu_t = 52; gap_min = 7
+			break
+		case "MMM10":
+			U4_SetMagnet(9); lu_t = 10; gap_min = 4.2; M_blk = 2; Br = 1.24; h_ratio = 0.5; fill_f = 2 / 3
+			break
+		case "MMM8":
+			U4_SetMagnet(9); lu_t = 8; gap_min = 3.2; M_blk = 2; Br = 1.24; h_ratio = 0.5; fill_f = 2 / 3
+			break
+		case "MMM6":
+			U4_SetMagnet(9); lu_t = 6; gap_min = 2.2; M_blk = 2; Br = 1.24; h_ratio = 0.5; fill_f = 2 / 3
+			break
+		case "MMM4":
+			U4_SetMagnet(9); lu_t = 4; gap_min = 1.6; M_blk = 2; Br = 1.24; h_ratio = 0.5; fill_f = 2 / 3
+			break
+		case "APPLE-II (helical)":		// Halbach PPM with Br = 0.62 T, helical mode (APS LS-313)
+			U4_SetMagnet(9); M_blk = 4; Br = 0.62; h_ratio = 0.5; fill_f = 1; pol = 1; n_har = 1
+			break
+		default:
+			return 0
+	endswitch
+	SVAR/SDFR=d id_name
+	id_name = name
+	if (lu_t < lu_min || lu_t > lu_max)		// keep the target inside the period range
+		span = max(lu_max - lu_min, 4)
+		lu_min = max(0.5, lu_t - span / 2)
+		lu_max = lu_t + span / 2
+	endif
+End
+
+//---------------------------------------------------------------------------------------------
+// 4. Calculation layer (waves in root:U4Opt)
+//---------------------------------------------------------------------------------------------
+Function U4_CalcUndMap()					// all undulator quantities on the (period, K) grid
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_min, lu_max, lu_pnt, K_min, K_max, K_pnt, n_har, pol
+	STRUCT U4Par par
+	STRUCT U4Res res
+	U4_LoadPar(par)
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	Variable nk = ItemsInList(ksUndKeys), i, j, k, lu, Kv, n = (pol == 1) ? 1 : n_har
+	String key
+	for (k = 0; k < nk; k += 1)
+		key = StringFromList(k, ksUndKeys)
+		Make/O/D/N=(lu_pnt, K_pnt) $("UM_" + key)
+		WAVE w = $("UM_" + key)
+		SetScale/I x, lu_min, lu_max, "mm", w
+		SetScale/I y, K_min, K_max, "", w
+	endfor
+	for (i = 0; i < lu_pnt; i += 1)
+		lu = lu_min + (lu_max - lu_min) * i / (lu_pnt - 1)
+		for (j = 0; j < K_pnt; j += 1)
+			Kv = K_min + (K_max - K_min) * j / (K_pnt - 1)
+			U4_UndPoint(par, lu, Kv, n, res)
+			for (k = 0; k < nk; k += 1)
+				key = StringFromList(k, ksUndKeys)
+				WAVE wv = $("UM_" + key)
+				wv[i][j] = U4_ResGet(res, key)
+			endfor
+		endfor
+	endfor
+	SetDataFolder saveDF
+End
+
+Function U4_CalcGapCurves()				// K(lu) and B(lu) at each gap; gap map 2D
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_min, lu_max, lu_pnt, gap_min, gap_max, gap_pnt
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	Variable i, gp, ng = max(gap_pnt, 21)
+	KillWaves/Z GC_gaps
+	Make/O/D/N=(gap_pnt) GC_gaps
+	for (i = 0; i < gap_pnt; i += 1)
+		gp = gap_pnt > 1 ? gap_min + (gap_max - gap_min) * i / (gap_pnt - 1) : gap_min
+		GC_gaps[i] = gp
+		Make/O/D/N=(lu_pnt) $("GC_B_g" + num2str(i)), $("GC_K_g" + num2str(i))
+		WAVE wB = $("GC_B_g" + num2str(i))
+		WAVE wK = $("GC_K_g" + num2str(i))
+		SetScale/I x, lu_min, lu_max, "mm", wB, wK
+		wB = U4_Field(gp, x)
+		wK = U4_KfromB(wB, x)
+	endfor
+	Make/O/D/N=(lu_pnt, ng) GM_K, GM_B, GM_gl
+	SetScale/I x, lu_min, lu_max, "mm", GM_K, GM_B, GM_gl
+	SetScale/I y, gap_min, gap_max, "mm", GM_K, GM_B, GM_gl
+	GM_gl = y / x
+	GM_B = U4_Field(y, x)
+	GM_K = U4_KfromB(GM_B, x)
+	SetDataFolder saveDF
+End
+
+static Function NeedMake(name, npt)			// 1 if wave 'name' (current folder) is missing or has another length
+	String name
+	Variable npt
+	WAVE/Z w = $name
+	if (!WaveExists(w))
+		return 1
+	endif
+	return numpnts(w) != npt
+End
+
+Function U4_CalcTuning([only, Kin])			// tuning curves of the target device
+	String only							// optional key list: fill only these (+ eph), for live updates
+	Variable Kin							// optional target K already computed by the caller
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t, Ktune_min, tune_pnt, n_har, pol
+	STRUCT U4Par par
+	STRUCT U4Res res
+	U4_LoadPar(par)
+	Variable Kt = ParamIsDefault(Kin) ? U4_TargetK() : Kin
+	// tune from Ktune_min up to Kt; a low-K device (Kt <= Ktune_min, e.g. MMM) tunes from 0.1*Kt
+	Variable Kst = Ktune_min, n, j, k, Kv, nk
+	if (Kst >= Kt)
+		Kst = 0.1 * Kt
+	endif
+	String key, ks = RemoveFromList("GK", ksTuneKeys)
+	if (!ParamIsDefault(only))
+		ks = RemoveFromList("GK", only)
+		if (WhichListItem("eph", ks) < 0)
+			ks = AddListItem("eph", ks, ";", Inf)
+		endif
+	endif
+	nk = ItemsInList(ks)
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	if (NeedMake("TC_GK", tune_pnt) || NeedMake("TC_K", tune_pnt))
+		Make/O/D/N=(tune_pnt) $"TC_GK", $"TC_K"
+	endif
+	WAVE TC_GK = $"TC_GK"
+	WAVE TC_K = $"TC_K"
+	SetScale/I x, Kst, Kt, "", TC_GK, TC_K
+	TC_K = x
+	TC_GK = U4_GK(x)
+	for (n = 1; n <= (pol == 1 ? 1 : n_har); n += 2)
+		for (k = 0; k < nk; k += 1)
+			key = StringFromList(k, ks)
+			if (NeedMake("TC_" + key + "_n" + num2str(n), tune_pnt))
+				Make/O/D/N=(tune_pnt) $("TC_" + key + "_n" + num2str(n))		// only when missing: keeps waves in place
+			endif
+			WAVE w = $("TC_" + key + "_n" + num2str(n))
+			SetScale/I x, Kst, Kt, "", w
+		endfor
+		for (j = 0; j < tune_pnt; j += 1)
+			Kv = Kst + (Kt - Kst) * j / (tune_pnt - 1)
+			U4_UndPoint(par, lu_t, Kv, n, res)
+			for (k = 0; k < nk; k += 1)
+				key = StringFromList(k, ks)
+				WAVE wv = $("TC_" + key + "_n" + num2str(n))
+				wv[j] = U4_ResGet(res, key)
+			endfor
+		endfor
+	endfor
+	SetDataFolder saveDF
+End
+
+Function U4_CalcBMSpectra()				// BM and multipole-wiggler (= target device) spectra
+	DFREF d = $ksPkg
+	NVAR/SDFR=d E_e, I_e, bm_B, eph_min, eph_max, lu_t, L_id, emit_x, coupling, beta_x, beta_y, eta_x, sig_E
+	Variable npt = 400
+	Variable Bbm = bm_B > 0 ? bm_B : U4_EstBMField(E_e)
+	Variable Bw = U4_BfromK(U4_TargetK(), lu_t), Nw = U4_Nper(L_id, lu_t)
+	Variable sx = U4_SigE(emit_x, beta_x, eta_x, sig_E) * 1e6, sy = U4_SigE(emit_x * coupling, beta_y, 0, 0) * 1e6
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	Make/O/D/N=(npt) BM_eph, BM_flux, BM_afd, BM_brill, MPW_flux, MPW_afd, MPW_brill
+	BM_eph = eph_min * (eph_max / eph_min)^(p / (npt - 1))
+	BM_flux = U4_BMFlux(E_e, I_e, Bbm, BM_eph[p])
+	BM_afd = U4_BMAFD(E_e, I_e, Bbm, BM_eph[p])
+	BM_brill = BM_afd / (2 * pi * sx * sy * 1e-6)			// rough: electron sizes only
+	MPW_flux = 2 * Nw * U4_BMFlux(E_e, I_e, Bw, BM_eph[p])
+	MPW_afd = 2 * Nw * U4_BMAFD(E_e, I_e, Bw, BM_eph[p])
+	MPW_brill = MPW_afd / (2 * pi * sx * sy * 1e-6)
+	Note/K BM_flux, "B_bm=" + num2str(Bbm) + ";B_w=" + num2str(Bw) + ";N_w=" + num2str(Nw)
+	SetDataFolder saveDF
+End
+
+Function U4_CalcWigMap()					// field-period map at photon energy eph_w
+	DFREF d = $ksPkg
+	NVAR/SDFR=d E_e, I_e, L_id, lu_min, lu_max, lu_pnt, B_min, B_max, B_pnt, eph_w, P_max, wlen_mode, pol, ph_err
+	STRUCT U4Par par
+	STRUCT U4Res res
+	U4_LoadPar(par)
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	Make/O/D/N=(lu_pnt, B_pnt) WM_K, WM_ppm, WM_fan, WM_w_flux_pmax, WM_w_afd_pmax, WM_w_afd, WM_u_flux, WM_u_afd, WM_u_brill
+	Make/O/D/N=(lu_pnt, B_pnt) WM_u_n, WM_u_K, WM_length, WM_Np, WM_p_tot, WM_pd
+	SetScale/I x, lu_min, lu_max, "mm", WM_K, WM_ppm, WM_fan, WM_w_flux_pmax, WM_w_afd_pmax, WM_w_afd, WM_u_flux, WM_u_afd, WM_u_brill
+	SetScale/I x, lu_min, lu_max, "mm", WM_u_n, WM_u_K, WM_length, WM_Np, WM_p_tot, WM_pd
+	SetScale/I y, B_min, B_max, "T", WM_K, WM_ppm, WM_fan, WM_w_flux_pmax, WM_w_afd_pmax, WM_w_afd, WM_u_flux, WM_u_afd, WM_u_brill
+	SetScale/I y, B_min, B_max, "T", WM_u_n, WM_u_K, WM_length, WM_Np, WM_p_tot, WM_pd
+	Variable i, j, n, lu, B, K, Lp, Np, Nf, Kn, f, bestf, bestn, bestK, nmax = (pol == 1) ? 1 : 301
+	for (i = 0; i < lu_pnt; i += 1)
+		lu = lu_min + (lu_max - lu_min) * i / (lu_pnt - 1)
+		Nf = U4_Nper(L_id, lu)
+		for (j = 0; j < B_pnt; j += 1)
+			B = B_min + (B_max - B_min) * j / (B_pnt - 1)
+			K = U4_KfromB(B, lu)
+			WM_K[i][j] = K
+			WM_ppm[i][j] = U4_Ptot(E_e, B, 1, I_e, 0)
+			WM_fan[i][j] = U4_FanAngle(K, E_e)
+			Lp = P_max / WM_ppm[i][j]
+			Np = Lp * 1e3 / lu
+			WM_w_flux_pmax[i][j] = 2 * Np * U4_BMFlux(E_e, I_e, B, eph_w)
+			WM_w_afd_pmax[i][j] = 2 * Np * U4_BMAFD(E_e, I_e, B, eph_w)
+			WM_w_afd[i][j] = 2 * Nf * U4_BMAFD(E_e, I_e, B, eph_w)
+			// undulator: best odd harmonic tuned to eph_w with K_n <= K(B)
+			bestf = 0
+			bestn = NaN
+			bestK = NaN
+			for (n = 1; n <= nmax; n += 2)
+				if (U4_Eph(lu, K, n, E_e, pol) > eph_w)
+					break		// harmonic n (and higher) cannot come down to eph_w
+				endif
+				Kn = U4_KforE(eph_w, lu, n, E_e, pol)
+				if (numtype(Kn) == 0 && Kn <= K && Kn > 1e-3)
+					f = U4_Flux(Nf, Kn, n, I_e, pol) * U4_PhErr(n, ph_err)
+					if (f > bestf)
+						bestf = f
+						bestn = n
+						bestK = Kn
+					endif
+				endif
+			endfor
+			WM_u_n[i][j] = bestn
+			WM_u_K[i][j] = bestK
+			if (numtype(bestn) == 0)
+				U4_UndPoint(par, lu, bestK, bestn, res)
+				WM_u_flux[i][j] = res.flux_eff
+				WM_u_afd[i][j] = res.afd * U4_PhErr(bestn, ph_err)
+				WM_u_brill[i][j] = res.brill
+			else
+				WM_u_flux[i][j] = NaN
+				WM_u_afd[i][j] = NaN
+				WM_u_brill[i][j] = NaN
+			endif
+			if (wlen_mode == 0)
+				WM_length[i][j] = Lp
+				WM_Np[i][j] = Np
+			else
+				WM_length[i][j] = L_id
+				WM_Np[i][j] = Nf
+			endif
+			WM_p_tot[i][j] = WM_ppm[i][j] * WM_length[i][j]
+			WM_pd[i][j] = U4_PD(E_e, B, WM_Np[i][j], I_e, K, lu, 0)
+		endfor
+	endfor
+	SetDataFolder saveDF
+	U4_CalcGapCurves()
+End
+
+Function U4_CalcPhaseErr()					// I/I0 = exp(-(n sigma_phi)^2), n = 1..15, 0..20 deg
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	Make/O/D/N=(8, 201) PE_map
+	SetScale/P x, 1, 2, "", PE_map
+	SetScale/I y, 0, 20, "deg", PE_map
+	PE_map = U4_PhErr(x, y)
+	SetDataFolder saveDF
+End
+
+//---------------------------------------------------------------------------------------------
+// 5. Plot layer
+//---------------------------------------------------------------------------------------------
+static Function/S InfoLine()
+	DFREF d = $ksPkg
+	NVAR/SDFR=d E_e, I_e, L_id, pol
+	return num2str(E_e) + " GeV, " + num2str(I_e * 1000) + " mA, L = " + num2str(L_id) + " m, " + SelectString(pol, "planar", "helical")
+End
+
+static Function NewGraph(win, slot)		// (re)create a graph window at a fixed slot
+	String win
+	Variable slot
+	Variable x0 = 440 + 30 * slot, y0 = 40 + 25 * slot
+	if (WinType(win) != 0)
+		GetWindow $win wsize
+		x0 = V_left
+		y0 = V_top
+		KillWindow/Z $win
+	endif
+	Display/K=1/N=$win/W=(x0, y0, x0 + 560, y0 + 400)
+End
+
+static Function StyleGraph(win)			// call after the first trace/contour/image is on the graph
+	String win
+	ModifyGraph/W=$win mirror=2, minor=1, grid=1, gridStyle=3, gridRGB=(48059,48059,48059)
+End
+
+static Function/S Fmt(v, f)				// formatted number (num2str with format needs Igor 9)
+	Variable v
+	String f
+	String out
+	sprintf out, f, v
+	return out
+End
+
+static Function AppendGapCurves(win, kind)	// kind 0: K vs period, 1: B vs period
+	String win
+	Variable kind
+	DFREF d = $ksPkg
+	NVAR/SDFR=d gap_pnt, lu_min, lu_max
+	WAVE gaps = $(ksRes + ":GC_gaps")
+	Variable i
+	String nm
+	for (i = 0; i < gap_pnt; i += 1)
+		nm = SelectString(kind, "GC_K_g", "GC_B_g") + num2str(i)
+		WAVE w = $(ksRes + ":" + nm)
+		AppendToGraph/W=$win w
+		ModifyGraph/W=$win lsize($nm)=1.5, rgb($nm)=(0,16019,65535)
+		Tag/W=$win/C/N=$("tg" + num2str(i))/F=0/B=1/A=LB/X=1/Y=1/L=0 $nm, lu_max - (lu_max - lu_min) / 12, num2str(gaps[i]) + " mm"
+	endfor
+End
+
+static Function AppendTarget(win, Kt)
+	String win
+	Variable Kt
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	Make/O/D/N=1 TGT_lu = lu_t, TGT_K = Kt
+	AppendToGraph/W=$win TGT_K vs TGT_lu
+	ModifyGraph/W=$win mode(TGT_K)=3, marker(TGT_K)=19, msize(TGT_K)=6, rgb(TGT_K)=(65535,16385,55749)
+	SetDataFolder saveDF
+End
+
+static Function AppendTargetB(win)		// target device on the field-period map: (period, peak field)
+	String win
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t
+	Variable Bt = U4_BfromK(U4_TargetK(), lu_t)
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	Make/O/D/N=1 TGT_luB = lu_t, TGT_B = Bt
+	AppendToGraph/W=$win TGT_B vs TGT_luB
+	ModifyGraph/W=$win mode(TGT_B)=3, marker(TGT_B)=19, msize(TGT_B)=6, rgb(TGT_B)=(65535,16385,55749)
+	SetDataFolder saveDF
+End
+
+static Function DisplayMap(win, src, isLog, style, nlev, ct, rev)	// contour (style 1) or image (2) of src
+	String win
+	WAVE src
+	Variable isLog, style, nlev
+	String ct								// colour table name
+	Variable rev							// 1 = reversed colour table
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	Duplicate/O src, $(win + "_z")
+	WAVE wz = $(win + "_z")
+	if (isLog)
+		wz = src[p][q] > 0 ? log(src[p][q]) : NaN
+	endif
+	SetDataFolder saveDF
+	String zn = NameOfWave(wz)
+	if (style == 2)
+		AppendImage/W=$win wz
+		ModifyImage/W=$win $zn ctab={*,*,$ct,rev}
+		ColorScale/W=$win/C/N=cs/F=0/A=RC/X=-18 image=$zn
+	else
+		AppendMatrixContour/W=$win wz
+		ModifyContour/W=$win $zn ctabLines={*,*,$ct,rev}, autoLevels={*,*,nlev}
+		ColorScale/W=$win/C/N=cs/F=0/A=RC/X=-18 contour=$zn
+	endif
+	ModifyGraph/W=$win margin(right)=90
+	StyleGraph(win)
+End
+
+Function U4_PlotUndMap()					// K-period map of the selected quantity
+	DFREF d = $ksPkg
+	NVAR/SDFR=d und_q, und_style, gap_curves, und_lev, lu_min, lu_max, K_min, K_max, n_har, pol
+	U4_CalcUndMap()
+	U4_CalcGapCurves()
+	String key = StringFromList(und_q - 1, ksUndKeys), lbl = StringFromList(und_q - 1, ksUndLabels)
+	Variable isLog = str2num(StringFromList(und_q - 1, ksUndLog))
+	String win = "U4_UndMap"
+	NewGraph(win, 0)
+	WAVE w = $(ksRes + ":UM_" + key)
+	SVAR/SDFR=d ctab
+	NVAR/SDFR=d crev
+	DisplayMap(win, w, isLog, und_style, und_lev, ctab, crev)
+	if (gap_curves)
+		AppendGapCurves(win, 0)
+	endif
+	AppendTarget(win, U4_TargetK())
+	SetAxis/W=$win left K_min, K_max
+	SetAxis/W=$win bottom lu_min, lu_max
+	Label/W=$win left "K"
+	Label/W=$win bottom "Period (mm)"
+	TextBox/W=$win/C/N=info/F=0/A=LT/X=1/Y=1 lbl + SelectString(isLog, "", ", colour scale log10") + "\r" + InfoLine() + ", harmonic " + num2str(pol == 1 ? 1 : n_har)
+End
+
+Function U4_PlotGapMap()
+	DFREF d = $ksPkg
+	NVAR/SDFR=d gap_q, lu_min, lu_max, gap_min, gap_max
+	U4_CalcGapCurves()
+	String key = StringFromList(gap_q - 1, "K;B;gl"), lbl = StringFromList(gap_q - 1, "K;Peak field (T);Gap / period")
+	String win = "U4_GapMap"
+	NewGraph(win, 1)
+	WAVE w = $(ksRes + ":GM_" + key)
+	SVAR/SDFR=d ctab
+	NVAR/SDFR=d crev
+	DisplayMap(win, w, 0, 1, 21, ctab, crev)
+	SetAxis/W=$win left gap_min, gap_max
+	SetAxis/W=$win bottom lu_min, lu_max
+	Label/W=$win left "Gap (mm)"
+	Label/W=$win bottom "Period (mm)"
+	TextBox/W=$win/C/N=info/F=0/A=LT/X=1/Y=1 lbl + "\r" + StringFromList(NumVarOrDefault(ksPkg + ":mag_type", 1) - 1, ksMagnets)
+End
+
+Function U4_PlotTuning()					// tuning curves vs photon energy (or vs K)
+	DFREF d = $ksPkg
+	NVAR/SDFR=d tune_q, tune_bm, tune_keep, tune_nkeep, n_har, pol, lu_t, eph_min, eph_max
+	U4_CalcTuning()
+	String key = StringFromList(tune_q - 1, ksTuneKeys), lbl = StringFromList(tune_q - 1, ksTuneLabels)
+	Variable vsK = WhichListItem(key, "Fn;Qn;GK;eph") >= 0
+	Variable isLog = WhichListItem(key, "flux;flux_eff;afd;afd_eff;brill;coh_flux") >= 0
+	String win = "U4_Tuning", nm, xn, suf
+	Variable n, xatt
+	if (tune_keep && WinType(win) == 1)
+		tune_nkeep += 1
+		suf = "_k" + num2str(tune_nkeep)
+	else
+		NewGraph(win, 2)
+		tune_nkeep = 0
+		suf = ""
+	endif
+	DFREF saveDF = GetDataFolderDFR()
+	SetDataFolder $ksRes
+	if (cmpstr(key, "GK") == 0)
+		Duplicate/O $("TC_GK"), $("TC_GK" + suf)
+		AppendToGraph/W=$win $("TC_GK" + suf)
+	else
+		for (n = 1; n <= (pol == 1 ? 1 : n_har); n += 2)
+			nm = "TC_" + key + "_n" + num2str(n)
+			xn = "TC_eph_n" + num2str(n)
+			if (strlen(suf))
+				Duplicate/O $nm, $(nm + suf)
+				Duplicate/O $xn, $(xn + suf)
+			endif
+			if (vsK)
+				AppendToGraph/W=$win $(nm + suf)
+			else
+				AppendToGraph/W=$win $(nm + suf) vs $(xn + suf)
+			endif
+			ModifyGraph/W=$win lsize($(nm + suf))=1.5
+			WAVE wt = $(nm + suf)
+			xatt = pnt2x(wt, numpnts(wt) - 1)		// attach in the Y wave's own x (K) scaling
+			Tag/W=$win/C/N=$("h" + num2str(n) + suf)/F=0/B=1/A=LB/L=0 $(nm + suf), xatt, num2str(n)
+		endfor
+	endif
+	SetDataFolder saveDF
+	if (strlen(suf) == 0)
+		U4_SetColors(win)
+		if (tune_bm && WhichListItem(key, "flux;flux_eff;afd;afd_eff;brill") >= 0)
+			U4_CalcBMSpectra()
+			String bk = SelectString(WhichListItem(key, "flux;flux_eff") >= 0, SelectString(cmpstr(key, "brill") == 0, "afd", "brill"), "flux")
+			String bn = "BM_" + bk, mn = "MPW_" + bk
+			WAVE bx = $(ksRes + ":BM_eph")
+			WAVE bb = $(ksRes + ":" + bn)
+			WAVE bw = $(ksRes + ":" + mn)
+			AppendToGraph/W=$win bb, bw vs bx
+			ModifyGraph/W=$win lstyle($bn)=2, rgb($bn)=(0,0,0), lstyle($mn)=1, rgb($mn)=(0,0,0)
+			Tag/W=$win/C/N=tbm/F=0/A=LB/L=0 $bn, 100, "BM" + SelectString(cmpstr(bk, "flux") == 0, "", " (per mrad)")
+			Tag/W=$win/C/N=tmpw/F=0/A=LB/L=0 $mn, 200, "MPW" + SelectString(cmpstr(bk, "flux") == 0, "", " (per mrad)")
+		endif
+		if (!vsK)
+			ModifyGraph/W=$win log(bottom)=1
+			SetAxis/W=$win bottom eph_min, eph_max
+			Label/W=$win bottom "Photon energy (keV)"
+			U4_AppendEdges(win)
+		else
+			Label/W=$win bottom "K"
+		endif
+		if (isLog)
+			ModifyGraph/W=$win log(left)=1
+		endif
+		Label/W=$win left lbl
+		StyleGraph(win)
+		TextBox/W=$win/C/N=info/F=0/A=LB/X=1/Y=1 lbl + "\r" + InfoLine() + ", period " + num2str(lu_t) + " mm, max K " + Fmt(U4_TargetK(), "%.3f")
+	endif
+End
+
+Function U4_AppendEdges(win)				// legacy option: XAS_edges.txt loaded as waves Element, K_x/K_y, L3_x/L3_y, M5_x/M5_y in root:
+	String win
+	WAVE/Z/T el = root:Element
+	if (!WaveExists(el))
+		return 0
+	endif
+	String sets = "K;L3;M5", nm
+	Variable i
+	for (i = 0; i < 3; i += 1)
+		nm = StringFromList(i, sets)
+		WAVE/Z wx = $("root:" + nm + "_x")
+		WAVE/Z wy = $("root:" + nm + "_y")
+		if (WaveExists(wx) && WaveExists(wy))
+			AppendToGraph/R/W=$win wy vs wx
+			String yn = nm + "_y"
+			ModifyGraph/W=$win mode($yn)=3, rgb($yn)=(34952,34952,34952), textMarker($yn)={el,"default",0,0,5,0.00,0.00}
+			ModifyGraph/W=$win tick(right)=3, noLabel(right)=1
+		endif
+	endfor
+End
+
+Function U4_PlotWigMap([noCalc])			// field-period map (wiggler / undulator at eph_w)
+	Variable noCalc						// 1 = only re-draw (style change), keep the computed waves
+	DFREF d = $ksPkg
+	NVAR/SDFR=d wig_q, wig_extra, wig_img, wig_gaps, lu_min, lu_max, B_min, B_max, eph_w, P_max, L_id
+	NVAR/SDFR=d wig_crev, wig_lev
+	SVAR/SDFR=d wig_ctab
+	if (ParamIsDefault(noCalc) || !noCalc || !WaveExists($(ksRes + ":WM_u_n")))
+		U4_CalcWigMap()
+	endif
+	String key = StringFromList(wig_q - 1, ksWigKeys), lbl = StringFromList(wig_q - 1, ksWigLabels)
+	String win = "U4_WigMap"
+	NewGraph(win, 3)
+	WAVE w = $(ksRes + ":WM_" + key)
+	DisplayMap(win, w, 1, wig_img ? 2 : 1, wig_lev, wig_ctab, wig_crev)
+	String ek = StringFromList(wig_extra - 1, ksWigExtraKeys)
+	if (cmpstr(ek, "none") != 0)
+		String en = "WM_" + ek
+		WAVE we = $(ksRes + ":" + en)
+		AppendMatrixContour/W=$win we
+		ModifyContour/W=$win $en rgbLines=(43690,43690,43690), autoLevels={*,*,6}, labelFStyle=2
+		if (cmpstr(ek, "u_n") == 0)
+			ModifyContour/W=$win $en manLevels={1,2,21}
+		endif
+	endif
+	if (wig_gaps)
+		AppendGapCurves(win, 1)
+	endif
+	AppendTargetB(win)
+	SetAxis/W=$win left B_min, B_max
+	SetAxis/W=$win bottom lu_min, lu_max
+	Label/W=$win left "Peak field (T)"
+	Label/W=$win bottom "Period (mm)"
+	String lim = SelectString(StringMatch(key, "*pmax"), "L = " + num2str(L_id) + " m", "P <= " + num2str(P_max) + " kW")
+	TextBox/W=$win/C/N=info/F=0/A=LT/X=1/Y=1 lbl + "\r" + InfoLine() + ", " + num2str(eph_w) + " keV, " + lim
+End
+
+Function U4_PlotPhaseErr()
+	U4_CalcPhaseErr()
+	String win = "U4_PhaseErr"
+	NewGraph(win, 4)
+	WAVE w = $(ksRes + ":PE_map")
+	AppendMatrixContour/W=$win w
+	ModifyContour/W=$win PE_map autoLevels={*,*,11}
+	StyleGraph(win)
+	ModifyGraph/W=$win manTick(bottom)={1,2,0,0}, manMinor(bottom)={0,0}
+	Label/W=$win left "RMS phase error (deg)"
+	Label/W=$win bottom "Harmonic number"
+	TextBox/W=$win/C/N=info/F=0/A=LT/X=1/Y=1 "I/I0 = exp(-(n sigma_phi)^2), sigma_phi = rms phase error"
+End
+
+Function U4_SetColors(win)					// 10-colour cycle for traces
+	String win
+	String trl = TraceNameList(win, ";", 1), item
+	Variable i, k
+	Make/FREE c = {{0,52428,1,39321,29524,1,39321,52428,1,0},{16019,34958,52428,39319,1,34817,1,4958,39321,0},{65535,1,1,1,58982,52428,15729,1,19939,0}}
+	for (i = 0; i < ItemsInList(trl); i += 1)
+		item = StringFromList(i, trl)
+		k = mod(i, 10)
+		ModifyGraph/W=$win rgb($item)=(c[k][0], c[k][1], c[k][2])
+	endfor
+End
+
+Function U4_PrintSummary()					// target device summary in the history window
+	U4_InitGlobals()
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t, K_auto, gap_min, n_har, pol, E_e, I_e, L_id
+	STRUCT U4Par par
+	STRUCT U4Res res
+	U4_LoadPar(par)
+	Variable Kt = U4_TargetK(), B = U4_BfromK(Kt, lu_t), n
+	printf "U4Opt target: %s, period %g mm, K = %.4f, B = %.4f T, gap = %.3f mm, N = %d\r", InfoLine(), lu_t, Kt, B, (K_auto ? U4_GapFromField(B, lu_t) : gap_min), U4_Nper(L_id, lu_t)
+	printf "  total power %.3f kW, on-axis power density %.3f kW/mrad2, critical energy %.3f keV\r", U4_Ptot(E_e, B, L_id, I_e, pol), U4_PD(E_e, B, U4_Nper(L_id, lu_t), I_e, Kt, lu_t, pol), U4_Ec(E_e, B)
+	printf "  n   E(keV)     Flux       AFD        Brilliance  CF       Coh.flux\r"
+	for (n = 1; n <= (pol == 1 ? 1 : n_har); n += 2)
+		U4_UndPoint(par, lu_t, Kt, n, res)
+		printf "  %-3d %-9.4f  %.3e  %.3e  %.3e   %.4f   %.3e\r", n, res.eph, res.flux, res.afd, res.brill, res.cf, res.coh_flux
+	endfor
+End
+
+//---------------------------------------------------------------------------------------------
+// 6. Panel and control procedures
+//---------------------------------------------------------------------------------------------
+Function/S U4_UndLabelList()
+	return ksUndLabels
+End
+Function/S U4_TuneLabelList()
+	return ksTuneLabels
+End
+Function/S U4_WigLabelList()
+	return ksWigLabels
+End
+Function/S U4_WigExtraList()
+	return ksWigExtraLabels
+End
+Function/S U4_MagnetList()
+	return ksMagnets
+End
+Function/S U4_RingList()
+	return " ;" + ksRings
+End
+Function/S U4_IDList()
+	return " ;" + ksIDs
+End
+
+static Function SV(name, var, xx, yy, title, lo, hi, inc, fmt)	// SetVariable bound to a global
+	String name, var
+	Variable xx, yy
+	String title
+	Variable lo, hi, inc
+	String fmt
+	SetVariable $name, win=U4OptPanel, pos={xx, yy}, size={195, 18}, bodyWidth=75, title=title
+	SetVariable $name, win=U4OptPanel, limits={lo, hi, inc}, proc=U4_SVProc
+	Execute/Q "SetVariable " + name + ", win=U4OptPanel, value=" + ksPkg + ":" + var
+	if (strlen(fmt))
+		SetVariable $name, win=U4OptPanel, format=fmt
+	endif
+End
+
+static Function PM(name, xx, yy, title, listFunc, sel)		// PopupMenu with a list function
+	String name
+	Variable xx, yy
+	String title, listFunc
+	Variable sel
+	String cmd
+	sprintf cmd, "PopupMenu %s, win=U4OptPanel, pos={%d,%d}, title=\"%s\", mode=%d, value=%s, proc=U4_PopProc", name, xx, yy, title, sel, listFunc
+	Execute/Q cmd
+End
+
+static Function CB(name, xx, yy, title, var)
+	String name
+	Variable xx, yy
+	String title, var
+	CheckBox $name, win=U4OptPanel, pos={xx, yy}, title=title, proc=U4_CBProc
+	Execute/Q "CheckBox " + name + ", win=U4OptPanel, variable=" + ksPkg + ":" + var
+End
+
+static Function BT(name, xx, yy, wd, title)
+	String name
+	Variable xx, yy, wd
+	String title
+	Button $name, win=U4OptPanel, pos={xx, yy}, size={wd, 20}, title=title, proc=U4_BtnProc
+End
+
+Function U4_Panel()
+	U4_InitGlobals()
+	if (WinType(ksPanel) == 7)
+		DoWindow/F U4OptPanel
+		return 0
+	endif
+	DFREF d = $ksPkg
+	NVAR/SDFR=d pol, ph_model, mag_type, und_q, und_style, gap_q, tune_q, wig_q, wig_extra, wlen_mode, lu_min, lu_max
+	NewPanel/K=1/N=U4OptPanel/W=(10, 40, 440, 640) as "U4Opt v3.06 - undulator & wiggler"
+	TabControl tb, win=U4OptPanel, pos={5, 5}, size={420, 440}, proc=U4_TabProc, value=0
+	TabControl tb, win=U4OptPanel, tabLabel(0)="Machine", tabLabel(1)="Device", tabLabel(2)="Undulator", tabLabel(3)="Wiggler"
+	Variable y0 = 35, dy = 22
+
+	// ---- tab 0: machine / electron beam
+	PM("t0_ring", 15, y0, "Ring preset", "U4_RingList()", 1)
+	SV("t0_E", "E_e", 15, y0 + dy, "Beam energy (GeV)", 0.1, 20, 0.1, "")
+	SV("t0_I", "I_e", 15, y0 + 2 * dy, "Beam current (A)", 0.001, 10, 0.05, "")
+	SV("t0_ex", "emit_x", 15, y0 + 3 * dy, "Emittance x (m rad)", 1e-15, 1, 0, "%.3e")
+	SV("t0_cp", "coupling", 15, y0 + 4 * dy, "Coupling ey/ex", 1e-5, 1, 0.001, "")
+	SV("t0_bx", "beta_x", 15, y0 + 5 * dy, "beta x at source (m)", 0.01, 1000, 0.1, "")
+	SV("t0_by", "beta_y", 15, y0 + 6 * dy, "beta y at source (m)", 0.01, 1000, 0.1, "")
+	SV("t0_eta", "eta_x", 15, y0 + 7 * dy, "Dispersion x (m)", -10, 10, 0.01, "")
+	SV("t0_sE", "sig_E", 15, y0 + 8 * dy, "Energy spread (rms)", 0, 0.1, 1e-4, "%.2e")
+	SV("t0_bm", "bm_B", 15, y0 + 9 * dy, "BM field (T), 0 = auto", 0, 20, 0.05, "")
+	TitleBox t0_info, win=U4OptPanel, pos={15, y0 + 11 * dy}, size={390, 60}, frame=0, fixedSize=1
+	Execute/Q "TitleBox t0_info, win=U4OptPanel, variable=" + ksPkg + ":beamInfo"
+	BT("t0_imp", 15, 405, 190, "Import ring settings...")
+	BT("t0_exp", 215, 405, 190, "Export ring settings...")
+
+	// ---- tab 1: device and magnet
+	SV("t1_L", "L_id", 15, y0, "Device length (m)", 0.01, 100, 0.1, "")
+	PM("t1_pol", 15, y0 + dy, "Polarisation", "\"Planar;Helical (Kx=Ky, n=1)\"", pol + 1)
+	SV("t1_n", "n_har", 15, y0 + 2 * dy, "Harmonic (odd)", 1, 1001, 2, "")
+	SV("t1_pe", "ph_err", 15, y0 + 3 * dy, "RMS phase error (deg)", 0, 30, 0.5, "")
+	PM("t1_pm", 15, y0 + 4 * dy, "Photon beam model", "\"Kim;Tanaka-Kitamura\"", ph_model + 1)
+	PM("t1_id", 15, y0 + 5 * dy, "ID preset", "U4_IDList()", 1)
+	PM("t1_mag", 15, y0 + 6 * dy, "Magnet", "U4_MagnetList()", mag_type)
+	SV("t1_a", "mag_a", 15, y0 + 7 * dy, "a (T)", -50, 50, 0.01, "")
+	SV("t1_b", "mag_b", 15, y0 + 8 * dy, "b", -50, 50, 0.01, "")
+	SV("t1_c", "mag_c", 15, y0 + 9 * dy, "c", -50, 50, 0.01, "")
+	SV("t1_Br", "Br", 215, y0 + 7 * dy, "Br (T)", 0, 5, 0.01, "")
+	SV("t1_M", "M_blk", 215, y0 + 8 * dy, "Blocks/period M", 1, 16, 1, "")
+	SV("t1_h", "h_ratio", 215, y0 + 9 * dy, "Height/period", 0.01, 10, 0.05, "")
+	SV("t1_fill", "fill_f", 215, y0 + 10 * dy, "Filling factor", 0.01, 1, 0.01, "")
+	SV("t1_gl0", "gl_min", 15, y0 + 10 * dy, "Valid gap/period >", 0, 10, 0.01, "")
+	SV("t1_gl1", "gl_max", 15, y0 + 11 * dy, "Valid gap/period <", 0, 10, 0.05, "")
+	SV("t1_g0", "gap_min", 15, y0 + 13 * dy, "Gap from = min gap (mm)", 0.01, 500, 0.1, "")
+	SV("t1_g1", "gap_max", 15, y0 + 14 * dy, "Gap to (mm)", 0.01, 500, 0.1, "")
+	SV("t1_gn", "gap_pnt", 15, y0 + 15 * dy, "Gap curves", 1, 50, 1, "")
+	PM("t1_gq", 215, y0 + 13 * dy, "Gap map", "\"K;Peak field;Gap/period\"", gap_q)
+	BT("t1_gapmap", 215, y0 + 15 * dy, 120, "Gap map")
+	BT("t1_imp", 15, 405, 190, "Import ID settings...")
+	BT("t1_exp", 215, 405, 190, "Export ID settings...")
+
+	// ---- tab 2: undulator plots
+	SV("t2_lu0", "lu_min", 15, y0, "Period from (mm)", 0.1, 1000, 1, "")
+	SV("t2_lu1", "lu_max", 15, y0 + dy, "Period to (mm)", 0.1, 1000, 1, "")
+	SV("t2_lun", "lu_pnt", 15, y0 + 2 * dy, "Period points", 2, 2001, 10, "")
+	SV("t2_K0", "K_min", 215, y0, "K from", 0.001, 100, 0.1, "")
+	SV("t2_K1", "K_max", 215, y0 + dy, "K to", 0.001, 100, 0.1, "")
+	SV("t2_Kn", "K_pnt", 215, y0 + 2 * dy, "K points", 2, 2001, 10, "")
+	PM("t2_q", 15, y0 + 4 * dy, "Map", "U4_UndLabelList()", und_q)
+	PM("t2_style", 15, y0 + 5 * dy, "Plot", "\"Contour;Image\"", und_style)
+	SVAR/SDFR=d ctab
+	PopupMenu t2_ctab, win=U4OptPanel, pos={130, y0 + 5 * dy}, mode=max(1, WhichListItem(ctab, CTabList()) + 1), value="*COLORTABLEPOPNONAMES*", proc=U4_PopProc
+	CB("t2_rev", 300, y0 + 5 * dy + 2, "Reverse", "crev")
+	CB("t2_gc", 15, y0 + 6 * dy + 2, "Gap curves", "gap_curves")
+	SV("t2_lev", "und_lev", 215, y0 + 6 * dy, "Contour levels", 3, 60, 1, "")
+	BT("t2_map", 15, y0 + 7 * dy + 4, 190, "K-period map")
+	SV("t2_kt0", "Ktune_min", 15, y0 + 9 * dy, "Tuning K from", 0.001, 10, 0.05, "")
+	SV("t2_ktn", "tune_pnt", 215, y0 + 9 * dy, "Tuning points", 5, 5001, 50, "")
+	SV("t2_e0", "eph_min", 15, y0 + 10 * dy, "Energy from (keV)", 0.001, 1000, 0.1, "")
+	SV("t2_e1", "eph_max", 215, y0 + 10 * dy, "Energy to (keV)", 0.001, 1000, 1, "")
+	PM("t2_tq", 15, y0 + 11 * dy, "Tuning", "U4_TuneLabelList()", tune_q)
+	CB("t2_bm", 15, y0 + 12 * dy + 2, "BM / MPW", "tune_bm")
+	CB("t2_keep", 120, y0 + 12 * dy + 2, "Overlay (keep)", "tune_keep")
+	BT("t2_tune", 15, y0 + 13 * dy + 4, 190, "Tuning curves")
+	BT("t2_pe", 215, y0 + 13 * dy + 4, 190, "Phase error map")
+	BT("t2_sum", 15, y0 + 14 * dy + 8, 190, "Summary to history")
+
+	// ---- tab 3: wiggler / field-period map
+	SV("t3_e", "eph_w", 15, y0, "Photon energy (keV)", 0.001, 1000, 1, "")
+	SV("t3_P", "P_max", 15, y0 + dy, "Max power (kW)", 0.01, 1000, 1, "")
+	PM("t3_lm", 15, y0 + 2 * dy, "Extra contours use", "\"L limited by Pmax;Fixed L\"", wlen_mode + 1)
+	SV("t3_B0", "B_min", 15, y0 + 3 * dy, "Field from (T)", 0.01, 20, 0.1, "")
+	SV("t3_B1", "B_max", 15, y0 + 4 * dy, "Field to (T)", 0.01, 20, 0.1, "")
+	SV("t3_Bn", "B_pnt", 15, y0 + 5 * dy, "Field points", 2, 1001, 10, "")
+	PM("t3_q", 15, y0 + 7 * dy, "Map", "U4_WigLabelList()", wig_q)
+	PM("t3_x", 15, y0 + 8 * dy, "Extra contours", "U4_WigExtraList()", wig_extra)
+	CB("t3_img", 15, y0 + 9 * dy + 2, "Image", "wig_img")
+	CB("t3_gap", 100, y0 + 9 * dy + 2, "Gap curves B(period)", "wig_gaps")
+	SVAR/SDFR=d wig_ctab
+	PopupMenu t3_ctab, win=U4OptPanel, pos={15, y0 + 10 * dy}, title="Colours", mode=max(1, WhichListItem(wig_ctab, CTabList()) + 1), value="*COLORTABLEPOPNONAMES*", proc=U4_PopProc
+	CB("t3_rev", 215, y0 + 10 * dy + 2, "Reverse", "wig_crev")
+	SV("t3_lev", "wig_lev", 15, y0 + 11 * dy, "Contour levels", 3, 60, 1, "")
+	BT("t3_map", 15, y0 + 12 * dy + 4, 190, "Field-period map")
+
+	// ---- always visible: target device
+	GroupBox gb_t, win=U4OptPanel, pos={5, 450}, size={420, 145}, title="Target device (tuning curves, marker)"
+	SetVariable sv_lut, win=U4OptPanel, pos={15, 472}, size={150, 18}, title="Period (mm)", limits={0.1, 1000, 0.1}, proc=U4_SVProc
+	Slider sl_lut, win=U4OptPanel, pos={175, 470}, size={235, 20}, vert=0, side=0, live=1, limits={lu_min, lu_max, 0.1}, proc=U4_SliderProc
+	CheckBox cb_Kauto, win=U4OptPanel, pos={15, 498}, title="K from field at min gap", proc=U4_CBProc
+	SetVariable sv_Kt, win=U4OptPanel, pos={215, 497}, size={150, 18}, title="K", limits={0.001, 100, 0.05}, format="%.4f", proc=U4_SVProc
+	TitleBox tb_read, win=U4OptPanel, pos={15, 522}, size={400, 40}, frame=0, fixedSize=1
+	Execute/Q "SetVariable sv_lut, win=U4OptPanel, value=" + ksPkg + ":lu_t"
+	Execute/Q "Slider sl_lut, win=U4OptPanel, variable=" + ksPkg + ":lu_t"
+	Execute/Q "CheckBox cb_Kauto, win=U4OptPanel, variable=" + ksPkg + ":K_auto"
+	Execute/Q "SetVariable sv_Kt, win=U4OptPanel, value=" + ksPkg + ":K_t"
+	Execute/Q "TitleBox tb_read, win=U4OptPanel, variable=" + ksPkg + ":readout"
+	BT("bt_all", 15, 568, 190, "Update open plots")
+	BT("bt_help", 215, 568, 190, "Self test")
+	U4_ShowTab(0)
+	U4_UpdateReadout()
+	U4_UpdateBeamInfo()
+	U4_EnableMagnet()
+End
+
+Function U4_ResetDefaults()				// discard saved settings and reopen the panel with defaults
+	CtrlNamedBackground U4Target, status
+	if (NumberByKey("RUN", S_info) == 1)
+		CtrlNamedBackground U4Target, stop
+	endif
+	KillWindow/Z U4OptPanel
+	KillDataFolder/Z $ksPkg
+	if (DataFolderExists(ksPkg))
+		DoAlert 0, "Some U4Opt settings are still in use (close graphs or tables showing them) and were not reset."
+	endif
+	U4_InitGlobals()
+	U4_Panel()
+End
+
+Function U4_ShowTab(tab)
+	Variable tab
+	Variable i, dis
+	String list
+	for (i = 0; i < 4; i += 1)
+		list = ControlNameList(ksPanel, ";", "t" + num2str(i) + "_*")
+		dis = (i != tab)
+		ModifyControlList list, win=U4OptPanel, disable=dis
+	endfor
+	if (tab == 1)
+		U4_EnableMagnet()
+	endif
+End
+
+Function U4_EnableMagnet()					// grey out the parameters the magnet model does not use
+	DFREF d = $ksPkg
+	NVAR/SDFR=d mag_type, K_auto
+	ControlInfo/W=U4OptPanel tb
+	Variable dexp = (mag_type <= 8) ? 0 : 2, dhal = (mag_type == 9) ? 0 : 2, dk = K_auto ? 2 : 0
+	if (V_Value == 1)
+		ModifyControlList "t1_a;t1_b;t1_c", win=U4OptPanel, disable=dexp
+		ModifyControlList "t1_Br;t1_M;t1_h;t1_fill", win=U4OptPanel, disable=dhal
+	endif
+	SetVariable sv_Kt, win=U4OptPanel, disable=dk
+End
+
+Function U4_UpdateReadout([Kin])			// target read-out line; Kin = K already computed by the caller
+	Variable Kin
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t, E_e, I_e, L_id, pol, gap_min
+	SVAR/SDFR=d readout
+	Variable Kt = ParamIsDefault(Kin) ? U4_TargetK() : Kin
+	Variable B = U4_BfromK(Kt, lu_t)
+	sprintf readout, "B = %.3f T,  N = %d,  E1 = %.4f keV,  P = %.2f kW,  PD = %.2f kW/mrad2", B, U4_Nper(L_id, lu_t), U4_Eph(lu_t, Kt, 1, E_e, pol), U4_Ptot(E_e, B, L_id, I_e, pol), U4_PD(E_e, B, U4_Nper(L_id, lu_t), I_e, Kt, lu_t, pol)
+	if (U4_TargetExtrap())
+		readout += "  [gap/lu = " + Fmt(gap_min / lu_t, "%.3g") + " outside valid range: field extrapolated]"
+	endif
+End
+
+Function U4_UpdateBeamInfo()				// derived electron-beam sizes (does not depend on the target)
+	DFREF d = $ksPkg
+	NVAR/SDFR=d emit_x, coupling, beta_x, beta_y, eta_x, sig_E
+	SVAR/SDFR=d beamInfo
+	sprintf beamInfo, "ey = %.3e m rad\rsx = %.2f um, sx' = %.3f urad\rsy = %.3f um, sy' = %.3f urad", emit_x * coupling, U4_SigE(emit_x, beta_x, eta_x, sig_E) * 1e6, U4_SigEp(emit_x, beta_x) * 1e6, U4_SigE(emit_x * coupling, beta_y, 0, 0) * 1e6, U4_SigEp(emit_x * coupling, beta_y) * 1e6
+End
+
+Function U4_SyncSlider()					// slider range = period range (never called while dragging)
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_min, lu_max
+	if (WinType(ksPanel) == 7)
+		Slider sl_lut, win=U4OptPanel, limits={lu_min, lu_max, 0.1}
+	endif
+End
+
+// Live update for the target device (period lu_t and K_t). Only data that depend on the target
+// are recalculated, IN PLACE in the existing waves, so graphs redraw their traces without being
+// rebuilt (no flicker), and the heavy maps (K-period, field-period) are not recomputed.
+// full = 0: data only (used while dragging); full = 1: also harmonic tags and the info text.
+// No DoUpdate here: forcing a redraw inside a slider action procedure stalls the mouse tracking.
+Function U4_UpdateTarget(full)
+	Variable full
+	DFREF d = $ksPkg
+	NVAR/SDFR=d lu_t, tune_q, tune_bm, tgt_mtick
+	Variable Kt = U4_TargetK()				// computed once per update
+	U4_UpdateReadout(Kin = Kt)
+	WAVE/Z tlu = $(ksRes + ":TGT_lu")
+	WAVE/Z tK = $(ksRes + ":TGT_K")
+	// markers on the K-period and field-period maps: redrawing those graphs is the costly part,
+	// so while dragging they move at most 5 times per second; the full update places them exactly
+	WAVE/Z tluB = $(ksRes + ":TGT_luB")
+	WAVE/Z tB = $(ksRes + ":TGT_B")
+	if (full || ticks - tgt_mtick >= 12)
+		tgt_mtick = ticks
+		if (WaveExists(tlu) && WaveExists(tK))
+			tlu[0] = lu_t
+			tK[0] = Kt
+		endif
+		if (WaveExists(tluB) && WaveExists(tB))		// marker on the field-period (wiggler) map
+			tluB[0] = lu_t
+			tB[0] = U4_BfromK(Kt, lu_t)
+		endif
+	endif
+	if (WinType("U4_Tuning") == 1)
+		String key = StringFromList(tune_q - 1, ksTuneKeys)
+		U4_CalcTuning(only = key, Kin = Kt)
+		if (full)
+			if (tune_bm && WaveExists($(ksRes + ":MPW_flux")))
+				U4_CalcBMSpectra()			// MPW curve follows on release
+			endif
+			U4_RetagTuning(key)
+		endif
+	endif
+End
+
+// While dragging: at most one data update every 5 ticks (~12 per second). A skipped step leaves
+// a pending flag that a one-shot background task picks up, so the last position is always drawn.
+Function U4_RequestTarget()
+	DFREF d = $ksPkg
+	NVAR/SDFR=d tgt_tick, tgt_pend
+	tgt_pend = 1
+	if (ticks - tgt_tick >= 5)
+		tgt_tick = ticks
+		tgt_pend = 0
+		U4_UpdateTarget(0)
+	endif
+	CtrlNamedBackground U4Target, status
+	if (NumberByKey("RUN", S_info) != 1)
+		CtrlNamedBackground U4Target, period=10, proc=U4_TargetTask, start
+	endif
+End
+
+Function U4_TargetTask(s)					// one-shot catch-up after the slider settles
+	STRUCT WMBackgroundStruct &s
+	NVAR pend = root:Packages:U4Opt:tgt_pend
+	NVAR tick0 = root:Packages:U4Opt:tgt_tick
+	if (!pend)
+		return 1					// nothing left to draw: stop the task
+	endif
+	if (ticks - tick0 < 8)
+		return 0					// still dragging: wait for the next period
+	endif
+	pend = 0
+	U4_UpdateTarget(1)				// complete update (tags, info text) once the mouse is still
+	return 1						// stop the task
+End
+
+Function U4_RetagTuning(key)				// move harmonic tags and refresh the info text in place
+	String key
+	DFREF d = $ksPkg
+	NVAR/SDFR=d n_har, pol, lu_t, tune_q
+	String win = "U4_Tuning", nm
+	Variable n
+	if (cmpstr(key, "GK") != 0)
+		for (n = 1; n <= (pol == 1 ? 1 : n_har); n += 2)
+			nm = "TC_" + key + "_n" + num2str(n)
+			if (strlen(TraceInfo(win, nm, 0)) == 0)
+				continue
+			endif
+			WAVE wt = $(ksRes + ":" + nm)
+			Tag/W=$win/C/N=$("h" + num2str(n)) $nm, pnt2x(wt, numpnts(wt) - 1), num2str(n)
+		endfor
+	endif
+	TextBox/W=$win/C/N=info StringFromList(tune_q - 1, ksTuneLabels) + "\r" + InfoLine() + ", period " + Fmt(lu_t, "%.2f") + " mm, max K " + Fmt(U4_TargetK(), "%.3f")
+End
+
+Function U4_Refresh()						// recalculate every plot that is open
+	NVAR keep = $(ksPkg + ":tune_keep")
+	U4_UpdateReadout()
+	U4_UpdateBeamInfo()
+	U4_SyncSlider()
+	if (WinType("U4_UndMap") == 1)
+		U4_PlotUndMap()
+	endif
+	if (WinType("U4_GapMap") == 1)
+		U4_PlotGapMap()
+	endif
+	if (WinType("U4_Tuning") == 1)
+		if (!keep)
+			U4_PlotTuning()
+		endif
+	endif
+	if (WinType("U4_WigMap") == 1)
+		U4_PlotWigMap()
+	endif
+	DoWindow/F U4OptPanel
+End
+
+Function U4_TabProc(tca) : TabControl
+	STRUCT WMTabControlAction &tca
+	if (tca.eventCode == 2)
+		U4_ShowTab(tca.tab)
+	endif
+	return 0
+End
+
+Function U4_SVProc(sva) : SetVariableControl
+	STRUCT WMSetVariableAction &sva
+	U4_InitGlobals()		// creates globals added in newer versions (old saved experiments)
+	NVAR mt = $(ksPkg + ":mag_type")
+	if (sva.eventCode == 1 || sva.eventCode == 2)
+		if (WhichListItem(sva.ctrlName, "sv_lut;sv_Kt") >= 0)	// target device: fast in-place update
+			U4_UpdateTarget(1)
+		elseif (cmpstr(sva.ctrlName, "t3_lev") == 0)		// style only: redraw without recalculation
+			if (WinType("U4_WigMap") == 1)
+				U4_PlotWigMap(noCalc = 1)
+			endif
+		elseif (StringMatch(sva.ctrlName, "t3_*"))		// wiggler inputs: only the wiggler map
+			U4_UpdateReadout()
+			if (WinType("U4_WigMap") == 1)
+				U4_PlotWigMap()
+			endif
+			DoWindow/F U4OptPanel
+		elseif (WhichListItem(sva.ctrlName, "t1_a;t1_b;t1_c") >= 0)	// a, b, c edited -> custom model
+			if (mt <= 7)
+				mt = 8
+				PopupMenu t1_mag, win=U4OptPanel, mode=8
+			endif
+			U4_Refresh()
+		else
+			U4_Refresh()
+		endif
+	endif
+	return 0
+End
+
+Function U4_SliderProc(sa) : SliderControl
+	STRUCT WMSliderAction &sa
+	if (sa.eventCode <= 0)
+		return 0
+	endif
+	if (sa.eventCode & 4)				// mouse up: complete update at the final position
+		NVAR pend = $(ksPkg + ":tgt_pend")
+		pend = 0
+		U4_UpdateTarget(1)
+		if (WinType("U4_Tuning") == 1)
+			SetAxis/W=U4_Tuning/A left		// release the frozen axis
+		endif
+	elseif (sa.eventCode & 2)			// mouse down: freeze the tuning plot's y range (no relayout per step)
+		U4_InitGlobals()
+		if (WinType("U4_Tuning") == 1)
+			GetAxis/W=U4_Tuning/Q left
+			SetAxis/W=U4_Tuning left V_min, V_max
+		endif
+	elseif (sa.eventCode & 1)			// value changed while dragging: throttled, data only
+		U4_RequestTarget()
+	endif
+	return 0
+End
+
+Function U4_CBProc(cba) : CheckBoxControl
+	STRUCT WMCheckboxAction &cba
+	U4_InitGlobals()		// creates globals added in newer versions (old saved experiments)
+	if (cba.eventCode == 2)
+		U4_EnableMagnet()
+		strswitch (cba.ctrlName)
+			case "t2_keep":
+				break
+			case "cb_Kauto":
+				U4_UpdateTarget(1)
+				break
+			case "t3_img":
+			case "t3_gap":
+			case "t3_rev":
+				if (WinType("U4_WigMap") == 1)
+					U4_PlotWigMap(noCalc = 1)
+				endif
+				break
+			default:
+				U4_Refresh()
+		endswitch
+	endif
+	return 0
+End
+
+Function U4_PopProc(pa) : PopupMenuControl
+	STRUCT WMPopupAction &pa
+	U4_InitGlobals()		// creates globals added in newer versions (old saved experiments)
+	if (pa.eventCode != 2)
+		return 0
+	endif
+	DFREF d = $ksPkg
+	NVAR/SDFR=d pol, ph_model, und_q, und_style, gap_q, tune_q, wig_q, wig_extra, wlen_mode, n_har, mag_type
+	SVAR/SDFR=d ctab
+	strswitch (pa.ctrlName)
+		case "t0_ring":
+			U4_ApplyRing(pa.popStr)
+			break
+		case "t1_id":
+			U4_ApplyID(pa.popStr)
+			PopupMenu t1_mag, win=U4OptPanel, mode=mag_type
+			PopupMenu t1_pol, win=U4OptPanel, mode=pol + 1
+			break
+		case "t1_pol":
+			pol = pa.popNum - 1
+			break
+		case "t1_pm":
+			ph_model = pa.popNum - 1
+			break
+		case "t1_mag":
+			U4_SetMagnet(pa.popNum)
+			U4_EnableMagnet()
+			break
+		case "t1_gq":
+			gap_q = pa.popNum
+			U4_PlotGapMap()
+			return 0
+		case "t2_q":
+			und_q = pa.popNum
+			break
+		case "t2_style":
+			und_style = pa.popNum
+			break
+		case "t2_ctab":
+			ctab = pa.popStr
+			break
+		case "t2_tq":
+			tune_q = pa.popNum
+			U4_PlotTuning()
+			return 0
+		case "t3_q":
+			wig_q = pa.popNum
+			U4_PlotWigMap(noCalc = 1)
+			return 0
+		case "t3_x":
+			wig_extra = pa.popNum
+			U4_PlotWigMap(noCalc = 1)
+			return 0
+		case "t3_ctab":
+			SVAR/SDFR=d wig_ctab
+			wig_ctab = pa.popStr
+			if (WinType("U4_WigMap") == 1)
+				U4_PlotWigMap(noCalc = 1)
+			endif
+			return 0
+		case "t3_lm":
+			wlen_mode = pa.popNum - 1
+			U4_PlotWigMap()
+			return 0
+	endswitch
+	if (StringMatch(pa.ctrlName, "t2_*") && WinType("U4_UndMap") == 0)
+		U4_PlotUndMap()
+	else
+		U4_Refresh()
+	endif
+	return 0
+End
+
+Function U4_BtnProc(ba) : ButtonControl
+	STRUCT WMButtonAction &ba
+	U4_InitGlobals()		// creates globals added in newer versions (old saved experiments)
+	if (ba.eventCode != 2)
+		return 0
+	endif
+	strswitch (ba.ctrlName)
+		case "t1_gapmap":
+			U4_PlotGapMap()
+			break
+		case "t2_map":
+			U4_PlotUndMap()
+			break
+		case "t2_tune":
+			U4_PlotTuning()
+			break
+		case "t2_pe":
+			U4_PlotPhaseErr()
+			break
+		case "t2_sum":
+			U4_PrintSummary()
+			break
+		case "t3_map":
+			U4_PlotWigMap()
+			break
+		case "bt_all":
+			U4_Refresh()
+			break
+		case "t0_imp":
+		case "t1_imp":
+			U4_ImportSettings("")
+			break
+		case "t0_exp":
+			U4_ExportSettings("ring", "")
+			break
+		case "t1_exp":
+			U4_ExportSettings("id", "")
+			break
+		case "bt_help":
+			U4_SelfTest()
+			break
+	endswitch
+	return 0
+End
+
+//---------------------------------------------------------------------------------------------
+// 6b. Settings files: ring and ID parameters as plain "key=value" text, one per line.
+//     Lines starting with # are comments. Unknown keys are ignored, so a file may hold both
+//     ring and ID keys. The Python front-end reads and writes the same files.
+//---------------------------------------------------------------------------------------------
+Function U4_ExportSettings(kind, path)		// kind "ring" or "id"; path "" = ask with a dialog
+	String kind, path
+	U4_InitGlobals()
+	DFREF d = $ksPkg
+	SVAR/SDFR=d ring, id_name
+	String keys = SelectString(cmpstr(kind, "ring") == 0, ksIDFileKeys, ksRingFileKeys)
+	String nm = SelectString(cmpstr(kind, "ring") == 0, id_name, ring)
+	String key
+	Variable refNum, i
+	String filt = ksSetFilter
+	if (strlen(path) == 0)
+		Open/D/F=filt refNum as "U4Opt_" + kind + SelectString(strlen(nm), "", "_" + CleanupName(nm, 0)) + ".txt"
+		path = S_fileName
+		if (strlen(path) == 0)
+			return -1						// cancelled
+		endif
+	endif
+	Open refNum as path
+	fprintf refNum, "# U4Opt %s settings, v3.04, %s %s\n", kind, Secs2Date(DateTime, -2), Secs2Time(DateTime, 3)
+	fprintf refNum, "# key=value; units: GeV, A, m rad, m, T, mm, deg; pol 0 planar 1 helical; ph_model 0 Kim 1 Tanaka\n"
+	fprintf refNum, "kind=%s\n", kind
+	fprintf refNum, "%s=%s\n", SelectString(cmpstr(kind, "ring") == 0, "id_name", "ring"), nm
+	for (i = 0; i < ItemsInList(keys); i += 1)
+		key = StringFromList(i, keys)
+		NVAR/SDFR=d v = $key
+		fprintf refNum, "%s=%.10g\n", key, v
+	endfor
+	Close refNum
+	printf "U4Opt: %s settings written to %s\r", kind, path
+	return 0
+End
+
+Function U4_ImportSettings(path)			// read ring and/or ID keys from a settings file; "" = dialog
+	String path
+	U4_InitGlobals()
+	DFREF d = $ksPkg
+	NVAR/SDFR=d pol, ph_model, mag_type
+	SVAR/SDFR=d ring, id_name
+	Variable refNum, eq, nset = 0, nskip = 0
+	String line, key, val, allKeys = ksRingFileKeys + ";" + ksIDFileKeys
+	String filt = ksSetFilter
+	if (strlen(path) == 0)
+		Open/D/R/F=filt refNum
+		path = S_fileName
+		if (strlen(path) == 0)
+			return -1						// cancelled
+		endif
+	endif
+	Open/R refNum as path
+	do
+		FReadLine refNum, line
+		if (strlen(line) == 0)
+			break						// end of file
+		endif
+		line = TrimString(ReplaceString("\n", ReplaceString("\r", line, ""), ""))
+		eq = strsearch(line, "=", 0)
+		if (strlen(line) == 0 || cmpstr(line[0], "#") == 0 || eq < 1)
+			continue
+		endif
+		key = TrimString(line[0, eq - 1])
+		val = TrimString(line[eq + 1, inf])
+		if (cmpstr(key, "ring") == 0)
+			ring = val
+		elseif (cmpstr(key, "id_name") == 0)
+			id_name = val
+		elseif (WhichListItem(key, allKeys, ";", 0, 0) >= 0 && numtype(str2num(val)) == 0)
+			NVAR/SDFR=d v = $key
+			v = str2num(val)
+			nset += 1
+		elseif (cmpstr(key, "kind") != 0)
+			nskip += 1
+		endif
+	while (1)
+	Close refNum
+	printf "U4Opt: %d values read from %s (%d lines ignored)\r", nset, path, nskip
+	NVAR/SDFR=d lu_t, lu_min, lu_max
+	Variable span
+	if (lu_t < lu_min || lu_t > lu_max)		// re-centre the period range on the imported target
+		span = max(lu_max - lu_min, 4)
+		lu_min = max(0.5, lu_t - span / 2)
+		lu_max = lu_t + span / 2
+	endif
+	if (WinType(ksPanel) == 7)				// show the new choices in the popups
+		PopupMenu t1_pol, win=U4OptPanel, mode=pol + 1
+		PopupMenu t1_pm, win=U4OptPanel, mode=ph_model + 1
+		PopupMenu t1_mag, win=U4OptPanel, mode=mag_type
+		PopupMenu t0_ring, win=U4OptPanel, mode=1		// presets no longer describe the settings
+		PopupMenu t1_id, win=U4OptPanel, mode=1
+		U4_EnableMagnet()
+	endif
+	U4_Refresh()
+	return nset
+End
+
+//---------------------------------------------------------------------------------------------
+// 7. Self test (reference values from the Python package u4opt, tests/igor_reference.py)
+//    and wrappers for the helper functions of v2 (rev. 2026.07.11)
+//---------------------------------------------------------------------------------------------
+static Function Check(name, val, ref, tol)
+	String name
+	Variable val, ref, tol
+	Variable rel = abs(val - ref) / max(abs(ref), 1e-300)
+	printf "  %-34s %14.8g  ref %14.8g  %s\r", name, val, ref, SelectString(rel <= tol, "FAIL", "ok")
+	return rel <= tol ? 0 : 1
+End
+
+Function U4_SelfTest()
+	Variable nf = 0
+	print "U4Opt v3.04 self test (Igor vs Python u4opt reference values)"
+	//@@REFERENCE_CHECKS@@ (generated by Python/tests/igor_reference.py)
+	STRUCT U4Par s
+	STRUCT U4Res r
+	s.E_e = 3; s.I_e = 0.3; s.L_id = 2; s.emit_x = 9.5e-10; s.emit_y = 9.5e-12; s.beta_x = 9.99; s.beta_y = 1.6
+	s.eta_x = 0; s.sig_E = 7.7e-4; s.ph_err = 0; s.pol = 0; s.ph_model = 0
+	Variable Kt = U4_KfromB(U4_FieldModel(1, 4, 20, 2.076, -3.24, 0, 0, 1, 0, 1, 0.001, 1), 20)
+	nf += Check("Eph planar n3", U4_Eph(20, 2, 3, 3, 0), 4.27335362277, 1e-06)
+	nf += Check("Eph helical", U4_Eph(20, 1.5, 1, 3, 1), 1.31487803778, 1e-06)
+	nf += Check("KforE", U4_KforE(10, 20, 3, 3, 0), 0.751007439152, 1e-06)
+	nf += Check("Fn planar K2 n3", U4_Fn(2, 3, 0), 0.422882548668, 1e-06)
+	nf += Check("Fn helical K1.2", U4_Fn(1.2, 1, 1), 0.483740929858, 1e-06)
+	nf += Check("Qn K2 n5", U4_Qn(2, 5, 0), 0.24751701553, 1e-06)
+	nf += Check("G(K=0.5)", U4_GK(0.5), 0.8049844719, 1e-06)
+	nf += Check("Flux", U4_Flux(100, 2, 3, 0.3, 0), 1.81543478143e+15, 1e-06)
+	nf += Check("AFD", U4_AFD(100, 3, 0.3, 2, 3, 0), 1.99126934517e+18, 1e-06)
+	nf += Check("Ptot planar", U4_Ptot(3, 1.086, 2, 0.3, 0), 4.0314114072, 1e-06)
+	nf += Check("Ptot helical", U4_Ptot(3, 0.8, 2, 0.3, 1), 4.375296, 1e-06)
+	nf += Check("PD planar", U4_PD(3, 1.086, 100, 0.3, 2.028, 20, 0), 28.0849136039, 1e-06)
+	nf += Check("PD helical", U4_PD(3, U4_BfromK(1.5, 20), 100, 0.3, 1.5, 20, 1), 4.22621806207, 1e-06)
+	nf += Check("Qa(1)", U4_Qa(1), 1.14410510917, 1e-06)
+	nf += Check("Qs(1)", U4_Qs(1), 2.01373580369, 1e-06)
+	nf += Check("SigR Kim", U4_SigR(1e-10, 2, 3, 100, 7.7e-4, 0), 1.61429680298e-06, 1e-06)
+	nf += Check("SigR Tanaka", U4_SigR(1e-10, 2, 3, 100, 7.7e-4, 1), 3.22859360596e-06, 1e-06)
+	nf += Check("SigRp", U4_SigRp(1e-10, 2, 3, 100, 7.7e-4), 6.31706939748e-06, 1e-06)
+	nf += Check("G1(0.1)", U4_G1(0.1), 0.818185534873, 0.0001)
+	nf += Check("G1(1)", U4_G1(1), 0.651422815456, 0.0001)
+	nf += Check("G1(5)", U4_G1(5), 0.0212481297819, 0.0001)
+	nf += Check("H2(1)", U4_H2(1), 1.45426828574, 1e-06)
+	nf += Check("BM flux", U4_BMFlux(3, 0.3, 1.3, 5), 1.79832432941e+13, 0.0001)
+	nf += Check("BM AFD", U4_BMAFD(3, 0.3, 1.3, 5), 5.15816356453e+13, 1e-06)
+	nf += Check("BM field estimate", U4_EstBMField(3), 1.04189962702, 1e-06)
+	nf += Check("Fan angle", U4_FanAngle(5, 3), 1.73706241165, 1e-06)
+	nf += Check("Field PPM", U4_FieldModel(1, 6, 20, 2.076, -3.24, 0.0, 0, 1, 0, 1, 0.001, 1), 0.785404007232, 1e-06)
+	nf += Check("Field HYB", U4_FieldModel(2, 6, 20, 3.694, -5.068, 1.52, 0, 1, 0, 1, 0.001, 1), 0.925991597619, 1e-06)
+	nf += Check("Field CPH", U4_FieldModel(6, 6, 20, 4.625, -5.251, 2.079, 0, 1, 0, 1, 0.001, 1), 1.15406024369, 1e-06)
+	nf += Check("Field Halbach MMM", U4_FieldModel(9, 4.2, 10, 0, 0, 0, 1.24, 2, 0.5, 2/3, 0.001, 1), 0.349654575695, 1e-06)
+	nf += Check("Field SCU Kim", U4_FieldModel(10, 6, 20, 0, 0, 0, 0, 1, 0, 1, 0.001, 1), 2.1011153177, 1e-06)
+	nf += Check("Gap from field HYB", U4_GapModel(2, U4_FieldModel(2, 6, 20, 3.694, -5.068, 1.52, 0, 1, 0, 1, 0.001, 1), 20, 3.694, -5.068, 1.52, 0, 1, 0, 1), 6, 1e-06)
+	nf += Check("Target K (PPM, 4 mm, 20 mm)", U4_KfromB(U4_FieldModel(1, 4, 20, 2.076, -3.24, 0, 0, 1, 0, 1, 0.001, 1), 20), 2.02787826006, 1e-06)
+	U4_UndPoint(s, 20, Kt, 1, r)
+	nf += Check("point n=1 eph", r.eph, 1.39828229899, 1e-6)
+	nf += Check("point n=1 flux", r.flux, 3.75341293042e+15, 1e-6)
+	nf += Check("point n=1 afd_eff", r.afd_eff, 1.04503528961e+18, 1e-6)
+	nf += Check("point n=1 brill", r.brill, 5.55346761733e+20, 1e-6)
+	nf += Check("point n=1 cf", r.cf, 0.029081771908, 1e-6)
+	nf += Check("point n=1 coh_flux", r.coh_flux, 1.09155898719e+14, 1e-6)
+	nf += Check("point n=1 Sx", r.Sx, 97.5347783553, 1e-6)
+	nf += Check("point n=1 Syp", r.Syp, 15.6404922721, 1e-6)
+	nf += Check("point n=1 pd", r.pd, 28.0832222983, 1e-6)
+	U4_UndPoint(s, 20, Kt, 7, r)
+	nf += Check("point n=7 eph", r.eph, 9.7879760929, 1e-6)
+	nf += Check("point n=7 flux", r.flux, 6.79044509589e+14, 1e-6)
+	nf += Check("point n=7 afd_eff", r.afd_eff, 3.84195775274e+17, 1e-6)
+	nf += Check("point n=7 brill", r.brill, 2.88945661569e+20, 1e-6)
+	nf += Check("point n=7 cf", r.cf, 0.00170688720081, 1e-6)
+	nf += Check("point n=7 coh_flux", r.coh_flux, 1.1590523822e+12, 1e-6)
+	nf += Check("point n=7 Sx", r.Sx, 97.4380651274, 1e-6)
+	nf += Check("point n=7 Syp", r.Syp, 10.1456230584, 1e-6)
+	nf += Check("point n=7 pd", r.pd, 28.0832222983, 1e-6)
+	printf "U4Opt self test finished: %d failure(s)\r", nf
+	return nf
+End
+
+// v2 helper functions kept for user scripts (now using the v3 library; current is the panel value)
 Function un_flux(n_har, field, period, length)
 	Variable n_har, field, period, length
-	Variable fk, flux, K, I_e, N
-	
-	N = length * 10^3 / period	// length in m, period in mm
-	I_e = 0.3	// current in ampere
-	K = 0.09336 * field * period	// field in Tesla, period in mm
-	fk = ((n_har*K)^2/(1 + K^2/2)^2)*(BESSELJ((n_har - 1)/2,n_har * K^2/(4 * (1 + K^2/2)))-BESSELJ((n_har + 1)/2,n_har * K^2/(4 * (1 + K^2/2))))^2
-	flux = 1.431 * 10^14 * N * (1 + K^2/2) * (fk/n_har) * I_e 
-	
-	return flux
-end
-
-Function un_pe(GeV, n_har, field, period)
-	Variable GeV, n_har, field, period
-	Variable K, pe, lambda, gamma_e
-	
-	gamma_e = GeV/0.000511
-	K = 0.09336 * field * period	// field in Tesla, period in mm
-	lambda = (period*1E-3/(2 * n_har * gamma_e^2)) * (1 + K^2/2)
-	pe = 1240E-9/lambda
-	
-	return pe
-end
-
-Function field_from_gap(mag_type, gap, period, nu)
-	variable mag_type, gap, period, nu
-	Variable Br = 1.24, M = 2, field, n, epsilon
-	
-	if (mag_type == 1)	// PPM
-		field = 2.076*exp((gap/period)*(-3.24+0*(gap/period)))
-	elseif (mag_type == 2)	// HYB
-		field = 3.694*exp((gap/period)*(-5.068+1.52*(gap/period)))
-	elseif (mag_type == 3)	// MMMs
-		n = 1 + M * nu
-		epsilon = 1/(1+1/M)
-		field = 2*Br*(sin(n * pi * epsilon/M)/(n * pi/M))*exp(-n*pi*(gap/period))*(1-exp(-2*n*pi*(0.5)))
-	endif
-	
-	return field
-end
-
-Function gap_from_field(mag_type, field, period)
-	variable mag_type
-	variable field, period
-	Variable Br = 1.24, M = 2, gap
-	
-	if (mag_type == 1)	// PPM
-		gap = period * (3.24 - sqrt(3.24^2 + 4 * 0.001 * ln(field/2.076)))/(2 * 0.001)
-	elseif (mag_type == 2)	// HYB
-		gap = period * (5.068 - sqrt(5.068^2 + 4 * 1.52 * ln(field/3.694)))/(2 * 1.52)
-	elseif (mag_type == 3)	// MMMs
-		gap = (period/pi) * ln((2 * Br * ((sin(pi/M))/(pi/M)) * (1 - exp(-2 * pi * 0.5)))/(field))
-	endif
-	
-	return gap
-end
-
-Function update_plot(mag_type, GeV, n_har, period, length)
-	variable mag_type, GeV, n_har, period, length
-	Variable Br = 1.24, M = 2, gap, flux, field = 1, pe
-	
-	gap = gap_from_field(mag_type, field, period)
-	pe = un_pe(GeV, n_har, field, period)
-	flux = un_flux(n_har, field, period, length)
+	Variable cur = NumVarOrDefault(ksPkg + ":I_e", 0.3)
+	Variable K = U4_KfromB(field, period)
+	return U4_Flux(length * 1e3 / period, K, n_har, cur, 0)
 End
 
-//fk = ((n_har*K)^2/((1+K^2/2)^2))*(BESSELJ((n_har-1)/2,n_har*K^2/(4*(1+K^2/2)))-BESSELJ((n_har+1)/2,n_har*K^2/(4*(1+K^2/2))))^2
-//fl = 1.431*10^14*N*(1+K^2/2)*(Fk/n_har)*I_e 
+Function un_pe(GeV, n_har, field, period)	// photon energy in eV, as in v2
+	Variable GeV, n_har, field, period
+	return U4_Eph(period, U4_KfromB(field, period), n_har, GeV, 0) * 1e3
+End
 
-//field = 2*Br*(sin(pi/M)/(pi/M))*exp(-pi*(gap/lu))*(1-exp(-2*pi*(h_lu_r)))
-//field = (0.28052+0.05798*lu-0.0009*lu^2+5.1E-6*lu^3)*exp(-pi*((gap/lu)-0.5))
-//field = T_a*exp((gap/lu)*(T_b+T_c*(gap/lu)))
+Function field_from_gap(mag_type, gap, period, nu)	// v2 types: 1 PPM, 2 HYB, 3 MMM (Halbach M=2, Br=1.24, harmonic 1+2nu)
+	Variable mag_type, gap, period, nu
+	Variable nn = 1 + 2 * nu
+	if (mag_type == 1)
+		return U4_FieldModel(1, gap, period, 2.076, -3.24, 0, 0, 1, 0, 0, 0, inf)
+	elseif (mag_type == 2)
+		return U4_FieldModel(2, gap, period, 3.694, -5.068, 1.52, 0, 1, 0, 0, 0, inf)
+	endif
+	return 2 * 1.24 * (sin(nn * pi * (2 / 3) / 2) / (nn * pi / 2)) * exp(-nn * pi * gap / period) * (1 - exp(-2 * nn * pi * 0.5))
+End
 
+Function gap_from_field(mag_type, field, period)
+	Variable mag_type, field, period
+	if (mag_type == 1)
+		return U4_GapModel(1, field, period, 2.076, -3.24, 0, 0, 1, 0, 0)
+	elseif (mag_type == 2)
+		return U4_GapModel(2, field, period, 3.694, -5.068, 1.52, 0, 1, 0, 0)
+	endif
+	return U4_GapModel(9, field, period, 0, 0, 0, 1.24, 2, 0.5, 2 / 3)
+End
 
+// Open the v3 panel with the old macro name
+Function Undulator()
+	U4_Panel()
+End
