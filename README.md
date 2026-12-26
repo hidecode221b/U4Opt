@@ -1,5 +1,8 @@
 # U4Opt: Undulator plot for the period optimization
 
+## Preface
+Readme for version 3 is available from [here](Readme_v3.md).
+
 ## Introduction
 
 The undulator is an insertion device used to generate the synchrotron radiation at a higher flux density than that from the bending magnet radiation. The photon energy ($hc/\lambda$) from the undulator depends on the electron beam energy ($0.000511\gamma$ GeV), harmonic number ($n$), undulator period ($\lambda_u$), polar angle from the undulator axis ($\theta$), and $K$ parameter which is based on the $\lambda_u$ and peak magnetic field ($B_0$; in the sinusoidal field approximation). 
