@@ -174,7 +174,7 @@ ID_PRESETS = {
     "PPM60": dict(magnet="PPM", lu_t=60, gap_min=25.6, K_auto=True, mode="planar"),
     "PPM62": dict(magnet="PPM", lu_t=62, gap_min=8.0, K_auto=True, mode="planar"),
     "HYB19": dict(magnet="HYB", lu_t=19, gap_min=5.2, K_auto=True, mode="planar"),
-    "HYB20": dict(magnet="HYB", lu_t=20, gap_min=5.0, K_auto=True, mode="planar"),
+    "HYB20": dict(magnet="HYB", lu_t=20, gap_min=5.2, K_auto=True, mode="planar"),
     "HYB52": dict(magnet="HYB", lu_t=52, gap_min=7.0, K_auto=True, mode="planar"),
     "MMM10": dict(magnet="Halbach", lu_t=10, gap_min=4.2, M=2, Br=1.24, h_ratio=0.5, fill=2 / 3, K_auto=True, mode="planar"),
     "MMM8": dict(magnet="Halbach", lu_t=8, gap_min=3.2, M=2, Br=1.24, h_ratio=0.5, fill=2 / 3, K_auto=True, mode="planar"),
@@ -187,7 +187,7 @@ ID_PRESETS = {
 # Combined presets carried over from the v0.006 Python front-end (E, I, ID).
 # Electron-beam optics of these rings are not included: enter them by hand.
 COMBINED_PRESETS = {
-    "SPS-II U20 (HYB)": dict(ring="SPS-II", E=3.0, I=0.3, magnet="HYB", lu_min=15, lu_max=22, lu_t=20, gap_min=4.0, gap_max=5.5),
+    "SPS-II U20 (HYB)": dict(ring="SPS-II", E=3.0, I=0.3, magnet="HYB", lu_min=15, lu_max=22, lu_t=20, gap_min=5.2, gap_max=10.0),
     "NanoTerasu U22 (PPM)": dict(E=3.0, I=0.3, magnet="PPM", lu_min=17, lu_max=24, lu_t=22, gap_min=4.0, gap_max=5.5),
     "KEK PF U16 (PPM)": dict(E=2.6, I=0.3, magnet="PPM", lu_min=12, lu_max=20, lu_pts=81, K_min=0.5, K_max=2.5, lu_t=16, gap_min=4.0, gap_max=5.5),
     "SPring-8 U32 (PPM)": dict(ring="SPring-8", E=8.0, I=0.1, magnet="PPM", lu_min=28, lu_max=35, K_min=0.5, K_max=3.0, lu_t=32, gap_min=8.0, gap_max=12.0),

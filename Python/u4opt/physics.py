@@ -3,7 +3,7 @@ u4opt.physics -- analytic undulator / wiggler / bending-magnet radiation formula
 
 All functions are pure and NumPy-vectorised.  The SAME formulas, constants and
 units are implemented in the Igor Pro procedure U4Opt.ipf (v3) so that both
-front-ends give identical numbers (see tests/test_cross_check.py).
+front-ends give identical numbers (see tests/igor_reference.py).
 
 Units (used everywhere unless stated otherwise)
 -----------------------------------------------
