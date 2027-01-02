@@ -1,0 +1,25 @@
+# U4Opt id settings, v3.04, 2026-10-28 16:15:27
+# key=value; units: GeV, A, m rad, m, T, mm, deg; pol 0 planar 1 helical; ph_model 0 Kim 1 Tanaka
+kind=id
+id_name=HYB20
+L_id=3
+pol=0
+n_har=7
+ph_err=0
+ph_model=0
+mag_type=2
+mag_a=3.694
+mag_b=-5.068
+mag_c=1.52
+Br=1.38
+M_blk=4
+h_ratio=0.5
+fill_f=1
+gl_min=0.001
+gl_max=1
+gap_min=5.2
+gap_max=10
+gap_pnt=4
+lu_t=20
+K_t=2
+K_auto=1

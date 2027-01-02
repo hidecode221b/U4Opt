@@ -1,0 +1,13 @@
+# U4Opt ring settings, v3.04, 2026-10-28 16:15:27
+# key=value; units: GeV, A, m rad, m, T, mm, deg; pol 0 planar 1 helical; ph_model 0 Kim 1 Tanaka
+kind=ring
+ring=SPS-II
+E_e=3
+I_e=0.3
+emit_x=9.5e-10
+coupling=0.01
+beta_x=9.99
+beta_y=1.6
+eta_x=0
+sig_E=0.00077
+bm_B=0
