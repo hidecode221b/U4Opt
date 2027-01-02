@@ -32,7 +32,7 @@ What it computes:
 + PyQt5 GUI (gui.py) · 6 plot tabs, target bar, presets · CSV and figure export (Python: u4opt package)
 + Calculation layer (model.py) · maps, tuning curves, wiggler map · inputs: Params dataclass (params.py) (Python: u4opt package)
 + Physics library (physics.py) (highlighted) · same formulas, constants and units · NumPy-vectorised (Python: u4opt package)
-+ Validation · pytest: 19 tests, incl. a Lienard-Wiechert radiation integral (agreement 0.02 %) · U4\_SelfTest(): 51 Igor values compared with Python references
++ Validation · pytest: 27 tests, incl. a Lienard-Wiechert radiation integral (agreement 0.02 %) · U4\_SelfTest(): 51 Igor values compared with Python references
 + Tabbed panel and graphs → Calculation layer
 + Calculation layer → Physics library (section 2)
 + PyQt5 GUI (gui.py) → Calculation layer (model.py)
@@ -61,7 +61,7 @@ pip install -r requirements.txt      # numpy, scipy, matplotlib, PyQt5
 python main.py                       # GUI
 python main.py --preset my.json      # GUI with a preset (.json or old .dat)
 python main.py --summary             # print target-device table, no GUI
-python -m pytest -q tests            # 19 validation tests, ~5 s (pip install pytest)
+python -m pytest -q tests            # 27 validation tests, ~5 s (pip install pytest)
 ```
 
 The `reliability` package needed by v0.006 is no longer required.
@@ -201,7 +201,7 @@ The panel has four tabs for inputs and one bar for the target device; every edit
 | Ring | ring (name), E\_e, I\_e, emit\_x, coupling, beta\_x, beta\_y, eta\_x, sig\_E, bm\_B |
 | ID | id\_name, L\_id, pol (0 planar, 1 helical), n\_har, ph\_err, ph\_model (0 Kim, 1 Tanaka–Kitamura), mag\_type (1–10 as in the magnet table), mag\_a, mag\_b, mag\_c, Br, M\_blk, h\_ratio, fill\_f, gl\_min, gl\_max, gap\_min, gap\_max, gap\_pnt, lu\_t, K\_t, K\_auto |
 
-Import reads whichever known keys a file contains, so one file may hold both a ring and an ID, and unknown keys are ignored. If the imported target period lies outside the period range, the range is re-centred on it. The Python front-end reads and writes the same text files from its File menu (Import ring / ID settings, Export ring / ID settings), so a ring or ID defined in one program opens in the other. Python presets themselves are JSON (File › Open / Save preset). Example files are in `U4Opt_v3/settings`.
+Import reads whichever known keys a file contains, so one file may hold both a ring and an ID, and unknown keys are ignored. If the imported target period lies outside the period range, the range is re-centred on it. The Python front-end reads and writes the same text files from its File menu (Import ring / ID settings, Export ring / ID settings), so a ring or ID defined in one program opens in the other. Python presets themselves are JSON (File › Open / Save preset). Example files are in the `settings` folder.
 
 **Windows and waves.** Re-plotting keeps a window's position.
 
@@ -251,7 +251,7 @@ The window has parameter tabs on the left, six plot tabs on the right and the ta
 | --- | --- | --- | --- |
 | `presets/rings/SPS-II.json` | ring | ring parameters on top of the current settings | file name → ring |
 | `presets/ids/HYB20.json` | ID | ID parameters on top of the current settings | file name → ID |
-| `presets/MAX-IV_HYB16-5_DanMAX.json` | full | all settings (what *Save preset…* writes) | first part → ring, second part → ID |
+| `presets/MAX-IV_HYB16_DanMAX.json` | full | all settings (what *Save preset…* writes) | first part → ring, second part → ID |
 
 The file name sets the names: the text up to the first `_` (or `.`) is the ring name, the text after it up to the next `_` or `.` is the ID name, and anything further is a free note. `MAX-IV_HYB16-5_DanMAX.json` gives ring MAX-IV and ID HYB16-5; `SPS-II.json` gives ring SPS-II and no ID. Names stored inside the file are ignored on loading, so a renamed file always shows its new names. *Save preset…* proposes `Ring_ID.json` in the presets folder; use `-` instead of `_` or `.` inside a name (16.5 mm → `HYB16-5`).
 
